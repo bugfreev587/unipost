@@ -3,9 +3,131 @@ name: Regression Monitor
 on:
   schedule:
     - cron: "0 * * * *"
+    - cron: "30 16 * * *"
   workflow_dispatch:
+    inputs:
+      instagram_mode:
+        description: Ordinary-user Instagram acceptance (OAuth requires private session setup)
+        type: choice
+        default: read
+        options:
+          - read
+          - publish
+          - oauth
+
+permissions:
+  contents: read
+  actions: read
 
 jobs:
+  instagram:
+    name: Instagram ordinary-user live acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: instagram-ordinary-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run Instagram canary behavioral tests
+        run: python3 -m unittest discover -s scripts/regression -p test_instagram_live.py
+      - name: Choose acceptance mode
+        id: mode
+        env:
+          REQUESTED_MODE: ${{ inputs.instagram_mode || 'read' }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          mode="$REQUESTED_MODE"
+          if [[ "$SCHEDULE" == "30 16 * * *" ]]; then mode=publish; fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - name: Check provider access before reserving daily publish attempt
+        if: steps.mode.outputs.mode == 'publish'
+        env:
+          UNIPOST_API_KEY: ${{ secrets.UNIPOST_REGRESSION_API_KEY }}
+          BASE_URL: https://api.unipost.dev
+          INSTAGRAM_ACCOUNT_ID: ${{ vars.INSTAGRAM_REGRESSION_ACCOUNT_ID }}
+          INSTAGRAM_USERNAME: ${{ vars.INSTAGRAM_REGRESSION_USERNAME }}
+          INSTAGRAM_CONNECTION_TYPE: ${{ vars.INSTAGRAM_REGRESSION_CONNECTION_TYPE }}
+          INSTAGRAM_NON_ROLE_VERIFIED_AT: ${{ vars.INSTAGRAM_NON_ROLE_VERIFIED_AT }}
+          INSTAGRAM_PROFILE_ID: ${{ vars.INSTAGRAM_REGRESSION_PROFILE_ID }}
+          INSTAGRAM_OAUTH_SESSION_ID: ${{ secrets.INSTAGRAM_REGRESSION_OAUTH_SESSION_ID }}
+          INSTAGRAM_CANARY_IMAGE_URL: ${{ vars.INSTAGRAM_REGRESSION_IMAGE_URL }}
+          INSTAGRAM_PUBLISH_INTENT: artifacts/regression/publish-intent.json
+          LOG_DIR: ${{ github.workspace }}/artifacts/regression
+        run: |
+          set -euo pipefail
+          python3 -u scripts/regression/instagram-live.py read 2>&1 | tee artifacts-instagram-live.log
+      - name: Reserve one publishing attempt per day across workflow reruns
+        if: steps.mode.outputs.mode == 'publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACCOUNT_ID: ${{ vars.INSTAGRAM_REGRESSION_ACCOUNT_ID }}
+          DAY: ${{ steps.mode.outputs.day }}
+        run: |
+          set -euo pipefail
+          name="instagram-publish-intent-${DAY}-${ACCOUNT_ID}"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name" --jq .total_count)
+          if [[ "$count" != "0" ]]; then
+            echo "Daily publishing attempt already recorded. Inspect its run/post; never repeat an unknown enqueue." >&2
+            exit 1
+          fi
+          mkdir -p artifacts/regression
+          python3 - <<'PYINTENT'
+          import json, os
+          from pathlib import Path
+          Path('artifacts/regression/publish-intent.json').write_text(json.dumps({
+              'day': os.environ['DAY'], 'account_id': os.environ['ACCOUNT_ID'],
+              'run_id': os.environ['GITHUB_RUN_ID'], 'run_attempt': os.environ['GITHUB_RUN_ATTEMPT'],
+              'sha': os.environ['GITHUB_SHA']}))
+          PYINTENT
+      - name: Persist intent before the non-idempotent publish request
+        if: steps.mode.outputs.mode == 'publish'
+        uses: actions/upload-artifact@v4
+        with:
+          name: instagram-publish-intent-${{ steps.mode.outputs.day }}-${{ vars.INSTAGRAM_REGRESSION_ACCOUNT_ID }}
+          path: artifacts/regression/publish-intent.json
+          retention-days: 90
+          if-no-files-found: error
+      - name: Run live ordinary-user acceptance
+        env:
+          UNIPOST_API_KEY: ${{ secrets.UNIPOST_REGRESSION_API_KEY }}
+          BASE_URL: https://api.unipost.dev
+          INSTAGRAM_ACCOUNT_ID: ${{ vars.INSTAGRAM_REGRESSION_ACCOUNT_ID }}
+          INSTAGRAM_USERNAME: ${{ vars.INSTAGRAM_REGRESSION_USERNAME }}
+          INSTAGRAM_CONNECTION_TYPE: ${{ vars.INSTAGRAM_REGRESSION_CONNECTION_TYPE }}
+          INSTAGRAM_NON_ROLE_VERIFIED_AT: ${{ vars.INSTAGRAM_NON_ROLE_VERIFIED_AT }}
+          INSTAGRAM_PROFILE_ID: ${{ vars.INSTAGRAM_REGRESSION_PROFILE_ID }}
+          INSTAGRAM_OAUTH_SESSION_ID: ${{ secrets.INSTAGRAM_REGRESSION_OAUTH_SESSION_ID }}
+          INSTAGRAM_CANARY_IMAGE_URL: ${{ vars.INSTAGRAM_REGRESSION_IMAGE_URL }}
+          INSTAGRAM_PUBLISH_INTENT: artifacts/regression/publish-intent.json
+          LOG_DIR: ${{ github.workspace }}/artifacts/regression
+          MODE: ${{ steps.mode.outputs.mode }}
+        run: |
+          set -euo pipefail
+          python3 -u scripts/regression/instagram-live.py "$MODE" 2>&1 | tee -a artifacts-instagram-live.log
+      - name: Upload Instagram acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-instagram-live
+          path: |
+            artifacts/regression/instagram-live.json
+            artifacts-instagram-live.log
+          if-no-files-found: error
+      - name: Alert on ordinary-user failure
+        if: always() && job.status != 'success'
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.REGRESSION_ALERT_WEBHOOK_URL }}
+          BASE_URL: https://api.unipost.dev
+          FAILED_SUITES: instagram-ordinary-live=${{ job.status }}
+        run: |
+          test -n "$ALERT_WEBHOOK_URL" || { echo "Missing mandatory regression alert webhook" >&2; exit 1; }
+          bash scripts/regression/send-alert.sh
+
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 20

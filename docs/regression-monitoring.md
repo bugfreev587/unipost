@@ -87,3 +87,103 @@ It does not yet synthetically verify:
 - that `/v1/ai/post-assist` is currently routed to TokenGate instead of falling back to OpenAI or deterministic stub output
 
 Those remaining gaps are intentional for now. Webhook delivery validation needs a stable externally reachable endpoint. UniPost-routed AI validation needs either a safe service credential for super-admin API access or a dedicated backend health endpoint that does not expose provider secrets.
+
+
+## Ordinary-user Instagram acceptance (November 2026)
+
+The `instagram` job in `regression-monitor.yml` is mandatory and independent of the
+API/SDK jobs. It calls the public production API with the existing regression key.
+It never selects a replacement account when its pinned account is missing or broken.
+
+- Hourly schedule: list accounts, require the pinned active identity and connection
+  type, then call `/v1/accounts/{id}/instagram/profile`. This endpoint fetches Meta
+  live; it does not accept cached account health as proof of provider access.
+- Daily at 16:30 UTC: also create one public image post using the repository-owned
+  immutable JPEG fixture URL. Poll the post for up to ten minutes, require exactly
+  one Instagram result in `published` state with an external ID and permalink,
+  then read it back through the live Instagram media list. Enqueue success is not
+  acceptance. Immediate UniPost posts are **not idempotent**. Before enqueue, the
+  workflow checks for any same-day/account intent artifact and uploads a durable
+  intent under a job-wide concurrency lock. A rerun after any attempt (including
+  timeout, cancellation or lost response) fails closed without another POST.
+  The local intent is also exclusively consumed before sending. Do not delete
+  the daily artifact to force a retry. Investigate the original post instead.
+  `INSTAGRAM_REGRESSION_IMAGE_URL` points to a fixed immutable JPEG fixture commit.
+- Manual `instagram_mode=oauth`: validate a **fresh hosted quickstart session**
+  completed by the ordinary account owner, then require a managed connection and
+  successful live profile read. Pending/expired sessions fail. The session must
+  be created within 30 minutes. This is interactive acceptance, not an automated
+  login or a claim that creating a URL tests Meta's token exchange.
+
+### Fixture and role audit
+
+Repository variables:
+
+| Variable | Initial value |
+| --- | --- |
+| `INSTAGRAM_REGRESSION_ACCOUNT_ID` | `ffd47098-db90-4ea0-9cfd-c807f8780c90` |
+| `INSTAGRAM_REGRESSION_USERNAME` | `magicprogram1234` |
+| `INSTAGRAM_REGRESSION_CONNECTION_TYPE` | `byo` |
+| `INSTAGRAM_REGRESSION_PROFILE_ID` | `51d5697d-ff17-4e46-be30-b8704609977b` |
+| `INSTAGRAM_NON_ROLE_VERIFIED_AT` | `2026-11-29` |
+| `INSTAGRAM_REGRESSION_IMAGE_URL` | Public raw JPEG URL pinned to its initial fixture commit |
+
+The owner authorized this dedicated account for public test posts. On November 29,
+the Meta App Roles UI listed administrator Xiaobo YU and Instagram Testers
+`jackma9217` and `magicxiaobo416`; it did not list `magicprogram1234`. Audit the
+owner's admin/developer/tester associations in the parent Meta app and business
+portfolio every 30 days and after any role change. The runner cannot query Meta's
+role membership with a customer token; the dated audit is an administrator
+attestation, not automatic proof of eligibility. It rejects known tester handles
+and expired or future audit dates.
+
+The existing fixture is BYO in the database. Its read/publish results must be
+labelled BYO and do **not** certify managed quickstart onboarding. After a real
+quickstart reconnect, review the returned account ID and update the pinned ID,
+profile and connection type if necessary. Never repoint this fixture to a customer
+account or add it as an app tester to make the monitor green.
+
+### Interactive OAuth procedure
+
+1. An active BYO account cannot be converted in place by Connect. The account
+   owner must first disconnect the dedicated BYO fixture when ready to switch.
+   Do not perform this on a customer account. Create a hosted Connect session privately using the normal API and the fixture
+   profile, with `platform=instagram`, `allow_quickstart_creds=true` and a dedicated
+   external user identifier. This uses the same customer authorization flow.
+2. Save its ID with `gh secret set INSTAGRAM_REGRESSION_OAUTH_SESSION_ID` using
+   stdin. Do not put the hosted URL or session ID in a public Actions input,
+   issue, log, artifact or summary. Give the hosted link privately to the owner.
+3. Dispatch Regression Monitor with `instagram_mode=oauth` and complete the
+   Instagram login/consent as the ordinary user while the job polls the session.
+4. Require successful callback, the same live provider-verified ordinary username
+   and requested profile, `managed` connection and
+   a live profile response. Remove the temporary secret after acceptance. Update
+   `INSTAGRAM_REGRESSION_CONNECTION_TYPE` and pinned account ID after a permanent
+   managed reconnect; Connect may allocate a new account row. OAuth acceptance
+   verifies that returned row without silently switching the recurring fixture.
+
+A missing credential, fixture, expired role audit, malformed response, plan gate,
+Meta error, missing readback, timeout or skipped prerequisite must be a failure.
+No provider token, app secret or database credential is used by this canary.
+
+### Alerts and evidence
+
+The job sends the existing regression webhook alert immediately on failure,
+without waiting for SDK jobs. Missing alert configuration also fails. Its artifact
+`regression-instagram-live` contains a sanitized JSON report and console log with
+commit SHA, mode, fixture, timestamps and post ID/provider evidence when available.
+Failed/unknown posts are retained for investigation and never automatically retried.
+Successful test posts remain public on the owner-approved dedicated account;
+UniPost soft deletion would not remove a post from Instagram.
+
+GitHub cron only uses the default branch. A branch dispatch proves behavior, but
+scheduled rollout is not active until this workflow reaches `main` through the
+required staging/production gates. An independent Codex heartbeat should check
+workflow `state`, latest run time and result, including Dashboard Regression,
+so disabled or stalled schedules cannot stay silently green. The heartbeat needs
+the Codex host online; a separately hosted dead-man monitor is needed for a
+24/7 guarantee independent of both GitHub and the desktop host.
+
+The continuing Meta incident may make live acceptance red even when behavioral
+tests pass. Report that as a service failure and block promotion; never suppress
+it or substitute a privileged tester.
