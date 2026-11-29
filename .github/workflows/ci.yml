@@ -21,6 +21,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  regression-monitor-tests:
+    name: Regression monitor behavioral tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: python3 -m unittest discover -s scripts/regression -p test_instagram_live.py
+      - run: node --test scripts/regression/regression-monitor.test.mjs
+
   api:
     name: API tests
     runs-on: ubuntu-latest
@@ -99,6 +114,9 @@ jobs:
         with:
           go-version-file: api/go.mod
           cache-dependency-path: api/go.sum
+
+      - name: Run delivery health PostgreSQL regression
+        run: go test -tags=integration ./internal/db -run '^TestDeliveryHealthPostgresCancellationOrderingAndQueueAge$' -count=1 -v
 
       - name: Run publishing restriction and migration gate PostgreSQL integration tests
         run: |
@@ -246,7 +264,7 @@ jobs:
 
   dashboard:
     name: Dashboard build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       NEXT_TELEMETRY_DISABLED: "1"

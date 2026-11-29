@@ -7,7 +7,7 @@ on:
 
 jobs:
   dashboard:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       DASHBOARD_BASE_URL: ${{ vars.DASHBOARD_BASE_URL || 'https://app.unipost.dev' }}
