@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Ordinary-user Instagram canary through public UniPost APIs. No provider tokens."""
 import argparse
+import io
+import subprocess
+import zipfile
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 import json
@@ -228,9 +231,66 @@ def oauth(config, api, profile_id, deadline_seconds=600, sleep=time.sleep):
         sleep(5)
 
 
+def github_api(path):
+    result = subprocess.run(['gh', 'api', path], capture_output=True, timeout=45)
+    if result.returncode:
+        raise Failure('GitHub OAuth evidence lookup failed: ' + result.stderr.decode(errors='replace')[:1000])
+    return result.stdout if path.endswith('/zip') else json.loads(result.stdout)
+
+
+def fetch_oauth_receipt(fetch, repository, current_branch):
+    repo = fetch(f'repos/{repository}')
+    workflow = fetch(f'repos/{repository}/actions/workflows/regression-monitor.yml')
+    artifacts = fetch(f'repos/{repository}/actions/artifacts?name=instagram-ordinary-oauth-verified&per_page=100')
+    for artifact in sorted(artifacts.get('artifacts', []), key=lambda a: a.get('created_at', ''), reverse=True):
+        if artifact.get('expired') or artifact.get('name') != 'instagram-ordinary-oauth-verified':
+            continue
+        run_id = artifact.get('workflow_run', {}).get('id')
+        if not isinstance(run_id, int):
+            continue
+        run = fetch(f'repos/{repository}/actions/runs/{run_id}')
+        if (run.get('workflow_id') != workflow.get('id')
+                or run.get('path') != '.github/workflows/regression-monitor.yml'
+                or run.get('event') != 'workflow_dispatch'
+                or run.get('head_repository', {}).get('id') != repo.get('id')
+                or run.get('head_branch') not in {'main', current_branch}
+                or run.get('status') != 'completed' or run.get('conclusion') != 'success'):
+            continue
+        jobs = fetch(f'repos/{repository}/actions/runs/{run_id}/jobs?per_page=100')
+        if not any(j.get('name') == 'Instagram ordinary-user live acceptance'
+                   and j.get('conclusion') == 'success' and j.get('status') == 'completed'
+                   for j in jobs.get('jobs', [])):
+            continue
+        archive = fetch(f"repos/{repository}/actions/artifacts/{artifact['id']}/zip")
+        with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
+            info = zipped.getinfo('instagram-live.json')
+            if info.file_size > 65536:
+                raise Failure('OAuth receipt exceeds expected size')
+            report = json.loads(zipped.read(info))
+        if not isinstance(report, dict) or not run.get('head_sha') or report.get('sha') != run['head_sha']:
+            raise Failure('OAuth receipt commit does not match its trusted successful run')
+        return report
+    raise Failure('No trusted successful ordinary-user managed OAuth receipt; complete manual OAuth acceptance')
+
+
+def check_oauth_evidence(report, config, profile_id):
+    if (not isinstance(report, dict) or report.get('mode') != 'oauth' or report.get('status') != 'passed'
+            or report.get('connection_type') != 'managed' or report.get('username') != config.username
+            or report.get('profile_id') != profile_id or not profile_id or not report.get('account_id')):
+        raise Failure('Missing matching successful ordinary-user managed OAuth acceptance')
+    try:
+        completed = datetime.fromisoformat(report['finished_at'].replace('Z', '+00:00'))
+        age = (utc_now() - completed).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        raise Failure('Invalid OAuth acceptance evidence timestamp') from None
+    if not -60 <= age <= 7 * 86400:
+        raise Failure('Ordinary-user managed OAuth acceptance must be renewed within seven days')
+    print('PASS recent full ordinary-user managed OAuth evidence', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=['read', 'publish', 'oauth'])
+    parser.add_argument('mode', choices=['read', 'publish', 'oauth', 'oauth-evidence'])
     args = parser.parse_args()
     report = {'mode': args.mode, 'started_at': utc_now().isoformat(), 'status': 'failed',
               'sha': os.getenv('GITHUB_SHA', ''), 'run_url': os.getenv('GITHUB_SERVER_URL', 'https://github.com') + '/' +
@@ -243,16 +303,20 @@ def main():
             check_account(config, api)
         elif args.mode == 'publish':
             report.update(publish(config, api, os.getenv('INSTAGRAM_CANARY_IMAGE_URL', '')))
-        else:
+        elif args.mode == 'oauth':
             report.update(oauth(config, api, os.getenv('INSTAGRAM_PROFILE_ID', '')))
+            report['profile_id'] = os.getenv('INSTAGRAM_PROFILE_ID', '')
+        else:
+            receipt = fetch_oauth_receipt(github_api, os.getenv('GITHUB_REPOSITORY', ''), os.getenv('GITHUB_REF_NAME', 'main'))
+            check_oauth_evidence(receipt, config, os.getenv('INSTAGRAM_PROFILE_ID', ''))
         report['status'] = 'passed'
-    except (Failure, ValueError, TypeError, KeyError) as error:
+    except (Failure, ValueError, TypeError, KeyError, zipfile.BadZipFile, subprocess.TimeoutExpired) as error:
         report['error'] = redact(str(error), [os.getenv('UNIPOST_API_KEY', ''), os.getenv('INSTAGRAM_OAUTH_SESSION_ID', '')])
         print('FAIL ' + report['error'], file=sys.stderr, flush=True)
     report['finished_at'] = utc_now().isoformat()
     output_dir = Path(os.getenv('LOG_DIR', 'artifacts/regression'))
     output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / 'instagram-live.json').write_text(json.dumps(report, indent=2) + '\n')
+    (output_dir / ('instagram-oauth-evidence.json' if args.mode == 'oauth-evidence' else 'instagram-live.json')).write_text(json.dumps(report, indent=2) + '\n')
     summary = os.getenv('GITHUB_STEP_SUMMARY')
     if summary:
         with open(summary, 'a') as output:

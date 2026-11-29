@@ -5,6 +5,7 @@ import io
 import threading
 import tempfile
 import json
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from unittest.mock import patch
@@ -250,6 +251,47 @@ class RegressionTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join()
+
+    def test_oauth_freshness_gate_requires_real_recent_managed_acceptance(self):
+        receipt = dict(mode='oauth', status='passed', connection_type='managed', username='magicprogram1234',
+                       profile_id='profile', account_id='new-managed', finished_at=ig.utc_now().isoformat())
+        ig.check_oauth_evidence(receipt, self.config, 'profile')
+        for override in [dict(mode='read'), dict(status='failed'), dict(username='jackma9217'),
+                         dict(profile_id='other'), dict(connection_type='byo'),
+                         dict(finished_at='2020-01-01T00:00:00Z')]:
+            with self.subTest(override=override), self.assertRaises(ig.Failure):
+                ig.check_oauth_evidence({**receipt, **override}, self.config, 'profile')
+
+    def test_oauth_receipt_rejects_fork_wrong_workflow_event_ref_or_failed_job(self):
+        artifact = dict(id=10, name='instagram-ordinary-oauth-verified', expired=False,
+                        created_at='2026-11-29', workflow_run={'id': 20})
+        run = dict(workflow_id=3, path='.github/workflows/regression-monitor.yml', event='workflow_dispatch',
+                   head_repository={'id': 2}, head_branch='main', status='completed', conclusion='success', head_sha='abc')
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, 'w') as archive:
+            archive.writestr('instagram-live.json', json.dumps({'sha': 'abc'}))
+        def make_fetch(current):
+            def fetch(path):
+                if path.endswith('/zip'):
+                    return output.getvalue()
+                if path.endswith('/jobs?per_page=100'):
+                    return {'jobs': [dict(name='Instagram ordinary-user live acceptance', status='completed', conclusion='success')]}
+                if path.endswith('/runs/20'):
+                    return current
+                if '/artifacts?' in path:
+                    return {'artifacts': [artifact]}
+                if path.endswith('regression-monitor.yml'):
+                    return {'id': 3}
+                return {'id': 2}
+            return fetch
+        self.assertEqual(ig.fetch_oauth_receipt(make_fetch(run), 'owner/repo', 'owned'), {'sha': 'abc'})
+        for override in [dict(event='pull_request'), dict(head_repository={'id': 99}),
+                         dict(workflow_id=99), dict(head_branch='attacker'), dict(conclusion='failure'),
+                         dict(path='.github/workflows/evil.yml')]:
+            with self.subTest(override=override), self.assertRaisesRegex(ig.Failure, 'trusted'):
+                ig.fetch_oauth_receipt(make_fetch({**run, **override}), 'owner/repo', 'owned')
+        with self.assertRaisesRegex(ig.Failure, 'commit'):
+            ig.fetch_oauth_receipt(make_fetch({**run, 'head_sha': 'different'}), 'owner/repo', 'owned')
 
     def test_secret_redaction(self):
         raw = 'secret-key https://x.test/p?access_token=token-secret&x=1 Authorization: Bearer bearer-secret'

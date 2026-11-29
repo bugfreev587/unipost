@@ -98,6 +98,11 @@ It never selects a replacement account when its pinned account is missing or bro
 - Hourly schedule: list accounts, require the pinned active identity and connection
   type, then call `/v1/accounts/{id}/instagram/profile`. This endpoint fetches Meta
   live; it does not accept cached account health as proof of provider access.
+  Also require a successful ordinary-user **managed OAuth** receipt from the last
+  seven days. An existing readable BYO token alone cannot make onboarding green.
+  A missing/stale receipt fails and alerts; the owner must complete fresh OAuth.
+  Receipts are uploaded only after the manual OAuth run succeeds, and are checked
+  against the ordinary username, profile, managed connection and completion time.
 - Daily at 16:30 UTC: also create one public image post using the repository-owned
   immutable JPEG fixture URL. Poll the post for up to ten minutes, require exactly
   one Instagram result in `published` state with an external ID and permalink,
@@ -187,3 +192,5 @@ the Codex host online; a separately hosted dead-man monitor is needed for a
 The continuing Meta incident may make live acceptance red even when behavioral
 tests pass. Report that as a service failure and block promotion; never suppress
 it or substitute a privileged tester.
+
+Dashboard Regression uses Ubuntu 24.04 explicitly: Playwright Chromium installation fails on the Ubuntu 26.04 image currently selected by ubuntu-latest.

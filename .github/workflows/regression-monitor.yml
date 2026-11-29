@@ -44,8 +44,8 @@ jobs:
           if [[ "$SCHEDULE" == "30 16 * * *" ]]; then mode=publish; fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
-      - name: Check provider access before reserving daily publish attempt
-        if: steps.mode.outputs.mode == 'publish'
+      - name: Check live provider access
+        if: steps.mode.outputs.mode != 'oauth'
         env:
           UNIPOST_API_KEY: ${{ secrets.UNIPOST_REGRESSION_API_KEY }}
           BASE_URL: https://api.unipost.dev
@@ -61,6 +61,21 @@ jobs:
         run: |
           set -euo pipefail
           python3 -u scripts/regression/instagram-live.py read 2>&1 | tee artifacts-instagram-live.log
+      - name: Require recent real ordinary-user managed OAuth acceptance
+        if: steps.mode.outputs.mode != 'oauth'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UNIPOST_API_KEY: ${{ secrets.UNIPOST_REGRESSION_API_KEY }}
+          BASE_URL: https://api.unipost.dev
+          INSTAGRAM_ACCOUNT_ID: ${{ vars.INSTAGRAM_REGRESSION_ACCOUNT_ID }}
+          INSTAGRAM_USERNAME: ${{ vars.INSTAGRAM_REGRESSION_USERNAME }}
+          INSTAGRAM_CONNECTION_TYPE: ${{ vars.INSTAGRAM_REGRESSION_CONNECTION_TYPE }}
+          INSTAGRAM_NON_ROLE_VERIFIED_AT: ${{ vars.INSTAGRAM_NON_ROLE_VERIFIED_AT }}
+          INSTAGRAM_PROFILE_ID: ${{ vars.INSTAGRAM_REGRESSION_PROFILE_ID }}
+          LOG_DIR: ${{ github.workspace }}/artifacts/regression
+        run: |
+          set -euo pipefail
+          python3 -u scripts/regression/instagram-live.py oauth-evidence 2>&1 | tee -a artifacts-instagram-live.log
       - name: Reserve one publishing attempt per day across workflow reruns
         if: steps.mode.outputs.mode == 'publish'
         env:
@@ -93,6 +108,7 @@ jobs:
           retention-days: 90
           if-no-files-found: error
       - name: Run live ordinary-user acceptance
+        if: steps.mode.outputs.mode != 'read'
         env:
           UNIPOST_API_KEY: ${{ secrets.UNIPOST_REGRESSION_API_KEY }}
           BASE_URL: https://api.unipost.dev
@@ -109,6 +125,14 @@ jobs:
         run: |
           set -euo pipefail
           python3 -u scripts/regression/instagram-live.py "$MODE" 2>&1 | tee -a artifacts-instagram-live.log
+      - name: Record completed ordinary-user OAuth acceptance
+        if: success() && steps.mode.outputs.mode == 'oauth'
+        uses: actions/upload-artifact@v4
+        with:
+          name: instagram-ordinary-oauth-verified
+          path: artifacts/regression/instagram-live.json
+          retention-days: 8
+          if-no-files-found: error
       - name: Upload Instagram acceptance evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -116,6 +140,7 @@ jobs:
           name: regression-instagram-live
           path: |
             artifacts/regression/instagram-live.json
+            artifacts/regression/instagram-oauth-evidence.json
             artifacts-instagram-live.log
           if-no-files-found: error
       - name: Alert on ordinary-user failure
