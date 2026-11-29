@@ -225,7 +225,7 @@ class RegressionTests(unittest.TestCase):
         observations = []
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
-                observations.append((self.path, self.headers.get('Authorization')))
+                observations.append((self.path, self.headers.get('Authorization'), self.headers.get('User-Agent')))
                 if self.path == '/redirect':
                     self.send_response(302)
                     self.send_header('Location', '/stolen')
@@ -244,7 +244,8 @@ class RegressionTests(unittest.TestCase):
             self.assertEqual(api('GET', '/ok'), {'id': 'real-response'})
             with self.assertRaisesRegex(ig.Failure, '302'):
                 api('GET', '/redirect')
-            self.assertEqual(observations, [('/ok', 'Bearer secret-key'), ('/redirect', 'Bearer secret-key')])
+            self.assertEqual(observations, [('/ok', 'Bearer secret-key', 'UniPost-Regression/1.0'),
+                                            ('/redirect', 'Bearer secret-key', 'UniPost-Regression/1.0')])
         finally:
             server.shutdown()
             server.server_close()

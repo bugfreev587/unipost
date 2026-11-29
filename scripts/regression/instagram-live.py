@@ -83,7 +83,8 @@ class API:
         payload = None if body is None else json.dumps(body).encode()
         req = Request(self.config.base + path, data=payload, method=method, headers={
             'Authorization': 'Bearer ' + self.config.key,
-            'Content-Type': 'application/json', 'Cache-Control': 'no-cache', **(headers or {})})
+            'Content-Type': 'application/json', 'User-Agent': 'UniPost-Regression/1.0',
+            'Cache-Control': 'no-cache', **(headers or {})})
         try:
             with self.opener.open(req, timeout=30) as response:
                 raw = response.read(1024 * 1024)
