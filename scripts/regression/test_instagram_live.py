@@ -302,6 +302,11 @@ class RegressionTests(unittest.TestCase):
                 return {'id': 2}
             return fetch
         self.assertEqual(ig.fetch_oauth_receipt(make_fetch(run), 'owner/repo', 'owned'), {'sha': 'abc'})
+        self.assertEqual(ig.fetch_oauth_receipt(make_fetch({**run, 'head_branch': 'reviewed-bootstrap'}),
+                         'owner/repo', 'main', bootstrap_sha='abc'), {'sha': 'abc'})
+        with self.assertRaisesRegex(ig.Failure, 'trusted'):
+            ig.fetch_oauth_receipt(make_fetch({**run, 'event': 'pull_request'}),
+                                  'owner/repo', 'main', bootstrap_sha='abc')
         for override in [dict(event='pull_request'), dict(head_repository={'id': 99}),
                          dict(workflow_id=99), dict(head_branch='attacker'), dict(conclusion='failure'),
                          dict(path='.github/workflows/evil.yml')]:

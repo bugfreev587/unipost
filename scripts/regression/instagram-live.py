@@ -248,7 +248,7 @@ def github_api(path):
     return result.stdout if path.endswith('/zip') else json.loads(result.stdout)
 
 
-def fetch_oauth_receipt(fetch, repository, current_branch):
+def fetch_oauth_receipt(fetch, repository, current_branch, bootstrap_sha=""):
     repo = fetch(f'repos/{repository}')
     workflow = fetch(f'repos/{repository}/actions/workflows/regression-monitor.yml')
     artifacts = fetch(f'repos/{repository}/actions/artifacts?name=instagram-ordinary-oauth-verified&per_page=100')
@@ -263,7 +263,8 @@ def fetch_oauth_receipt(fetch, repository, current_branch):
                 or run.get('path') != '.github/workflows/regression-monitor.yml'
                 or run.get('event') != 'workflow_dispatch'
                 or run.get('head_repository', {}).get('id') != repo.get('id')
-                or run.get('head_branch') not in {'main', current_branch}
+                or (run.get('head_branch') not in {'main', current_branch}
+                    and (not bootstrap_sha or run.get('head_sha') != bootstrap_sha))
                 or run.get('status') != 'completed' or run.get('conclusion') != 'success'):
             continue
         jobs = fetch(f'repos/{repository}/actions/runs/{run_id}/jobs?per_page=100')
@@ -317,7 +318,8 @@ def main():
             report.update(oauth(config, api, os.getenv('INSTAGRAM_PROFILE_ID', '')))
             report['profile_id'] = os.getenv('INSTAGRAM_PROFILE_ID', '')
         else:
-            receipt = fetch_oauth_receipt(github_api, os.getenv('GITHUB_REPOSITORY', ''), os.getenv('GITHUB_REF_NAME', 'main'))
+            receipt = fetch_oauth_receipt(github_api, os.getenv('GITHUB_REPOSITORY', ''), os.getenv('GITHUB_REF_NAME', 'main'),
+                                         bootstrap_sha=os.getenv('INSTAGRAM_OAUTH_BOOTSTRAP_SHA', ''))
             check_oauth_evidence(receipt, config, os.getenv('INSTAGRAM_PROFILE_ID', ''))
         report['status'] = 'passed'
     except (Failure, ValueError, TypeError, KeyError, zipfile.BadZipFile, subprocess.TimeoutExpired) as error:

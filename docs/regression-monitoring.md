@@ -126,7 +126,7 @@ Repository variables:
 
 | Variable | Initial value |
 | --- | --- |
-| `INSTAGRAM_REGRESSION_ACCOUNT_ID` | Set from verified managed callback; zero UUID sentinel during enrollment |
+| `INSTAGRAM_REGRESSION_ACCOUNT_ID` | `b86cd1c1-5eac-4f7e-b6da-6313d45e92bb` (verified managed callback) |
 | `INSTAGRAM_REGRESSION_USERNAME` | `jackma9217` |
 | `INSTAGRAM_REGRESSION_CONNECTION_TYPE` | `managed` |
 | `INSTAGRAM_REGRESSION_PROFILE_ID` | `51d5697d-ff17-4e46-be30-b8704609977b` |
@@ -145,8 +145,9 @@ Meta role membership with a customer token; the dated audit is an administrator
 attestation, not automatic proof of eligibility. It rejects known tester handles
 and expired or future audit dates. Do not re-add the regression account as a tester.
 
-The pinned account ID is a zero UUID sentinel until a real managed callback has
-verified `jackma9217` in the dedicated regression profile. Reads/publication fail
+On November 29 a real managed callback verified `jackma9217` in the dedicated
+regression profile and assigned the pinned ID above. Enrollment uses a zero UUID
+sentinel until such a callback is verified. Reads/publication fail
 closed during enrollment. The OAuth mode validates the callback's actual managed
 row by live provider username and requested profile; the operator then explicitly
 updates the recurring ID from that row. Never select an unrelated customer's row.
@@ -202,3 +203,19 @@ tests pass. Report that as a service failure and block promotion; never suppress
 it or substitute a privileged tester.
 
 Dashboard Regression uses Ubuntu 24.04 explicitly: Playwright Chromium installation fails on the Ubuntu 26.04 image currently selected by ubuntu-latest.
+
+### Verified initial enrollment and rollout receipt
+
+On November 29, the ordinary `jackma9217` managed OAuth flow and real Meta profile
+read passed on commit `6cf48ad96f326d459adc55dd036b857e1956649a` in run
+`46306362186`. A real image publish and live Instagram media readback passed in
+run `46306821042`: UniPost post `adda799f-43a0-429d-801e-82a0bc6d451b`, Instagram
+external ID `18139271047826478`, permalink `https://www.instagram.com/p/DgVsRXEAVzZ/`.
+
+Repository variable `INSTAGRAM_OAUTH_BOOTSTRAP_SHA` pins that reviewed successful
+OAuth commit so the same seven-day receipt can survive promotion to main without
+another interactive login. It does not bypass workflow/event/repository/run/job,
+identity or freshness checks. Other source SHAs remain rejected unless they are on
+main or the currently reviewed branch. Clear the bootstrap variable after a
+successful ordinary-user OAuth renewal on main; the receipt still expires after
+seven days even while the variable exists.
