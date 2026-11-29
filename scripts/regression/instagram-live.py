@@ -53,7 +53,7 @@ class Config:
             if not env.get(name, '').strip():
                 raise Failure(f'{name} is required; mandatory live checks cannot skip')
         username = env['INSTAGRAM_USERNAME'].strip().lstrip('@').lower()
-        if username in {'jackma9217', 'magicxiaobo416'}:
+        if username in {'magicxiaobo416'}:
             raise Failure('Known Meta Instagram Tester cannot be the ordinary-user fixture')
         try:
             age = (utc_now().date() - date.fromisoformat(env['INSTAGRAM_NON_ROLE_VERIFIED_AT'])).days
@@ -198,8 +198,18 @@ def oauth(config, api, profile_id, deadline_seconds=600, sleep=time.sleep):
     if not profile_id or not re.fullmatch(r'[A-Za-z0-9_-]+', profile_id):
         raise Failure('INSTAGRAM_PROFILE_ID is required for manual OAuth acceptance')
     session_id = os.getenv('INSTAGRAM_OAUTH_SESSION_ID', '')
-    if not session_id or not re.fullmatch(r'[A-Za-z0-9_-]+', session_id):
-        raise Failure('INSTAGRAM_OAUTH_SESSION_ID secret is required; create a hosted quickstart session privately')
+    if not session_id:
+        session = api('POST', '/v1/connect/sessions', {
+            'platform': 'instagram', 'profile_id': profile_id,
+            'external_user_id': 'ordinary-instagram-regression', 'allow_quickstart_creds': True})
+        session_id = session.get('id', '')
+        if session.get('platform') != 'instagram':
+            raise Failure('Unexpected platform in created OAuth session')
+        # The operator retrieves the hosted link privately via the existing
+        # Railway read-only connection. Neither ID nor URL goes to public Actions.
+        os.environ['INSTAGRAM_OAUTH_SESSION_ID'] = session_id
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', session_id):
+        raise Failure('Invalid private hosted OAuth session ID')
     # Session IDs are hosted authorization capabilities. Never expose them in public logs/artifacts.
     print('Waiting for owner to finish private hosted Instagram authorization; creation alone is not a PASS.', flush=True)
     deadline = time.monotonic() + deadline_seconds

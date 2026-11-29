@@ -126,46 +126,54 @@ Repository variables:
 
 | Variable | Initial value |
 | --- | --- |
-| `INSTAGRAM_REGRESSION_ACCOUNT_ID` | `ffd47098-db90-4ea0-9cfd-c807f8780c90` |
-| `INSTAGRAM_REGRESSION_USERNAME` | `magicprogram1234` |
-| `INSTAGRAM_REGRESSION_CONNECTION_TYPE` | `byo` |
+| `INSTAGRAM_REGRESSION_ACCOUNT_ID` | Set from verified managed callback; zero UUID sentinel during enrollment |
+| `INSTAGRAM_REGRESSION_USERNAME` | `jackma9217` |
+| `INSTAGRAM_REGRESSION_CONNECTION_TYPE` | `managed` |
 | `INSTAGRAM_REGRESSION_PROFILE_ID` | `51d5697d-ff17-4e46-be30-b8704609977b` |
 | `INSTAGRAM_NON_ROLE_VERIFIED_AT` | `2026-11-29` |
 | `INSTAGRAM_REGRESSION_IMAGE_URL` | Public raw JPEG URL pinned to its initial fixture commit |
 
-The owner authorized this dedicated account for public test posts. On November 29,
-the Meta App Roles UI listed administrator Xiaobo YU and Instagram Testers
-`jackma9217` and `magicxiaobo416`; it did not list `magicprogram1234`. Audit the
-owner's admin/developer/tester associations in the parent Meta app and business
-portfolio every 30 days and after any role change. The runner cannot query Meta's
-role membership with a customer token; the dated audit is an administrator
-attestation, not automatic proof of eligibility. It rejects known tester handles
-and expired or future audit dates.
+The owner authorized `jackma9217` as the dedicated ordinary
+regression account. On November 29 the owner completed the Meta administrator
+password challenge and removed its Instagram Tester role. The agent verified the
+App Roles list no longer contained it; `magicxiaobo416` remains a tester and is
+rejected by the runner. The previous fixture was `magicprogram1234` (BYO).
 
-The existing fixture is BYO in the database. Its read/publish results must be
-labelled BYO and do **not** certify managed quickstart onboarding. After a real
-quickstart reconnect, review the returned account ID and update the pinned ID,
-profile and connection type if necessary. Never repoint this fixture to a customer
-account or add it as an app tester to make the monitor green.
+Audit the owner's admin/developer/tester associations in the parent Meta app and
+business portfolio every 30 days and after any role change. The runner cannot query
+Meta role membership with a customer token; the dated audit is an administrator
+attestation, not automatic proof of eligibility. It rejects known tester handles
+and expired or future audit dates. Do not re-add the regression account as a tester.
+
+The pinned account ID is a zero UUID sentinel until a real managed callback has
+verified `jackma9217` in the dedicated regression profile. Reads/publication fail
+closed during enrollment. The OAuth mode validates the callback's actual managed
+row by live provider username and requested profile; the operator then explicitly
+updates the recurring ID from that row. Never select an unrelated customer's row.
 
 ### Interactive OAuth procedure
 
-1. An active BYO account cannot be converted in place by Connect. The account
-   owner must first disconnect the dedicated BYO fixture when ready to switch.
-   Do not perform this on a customer account. Create a hosted Connect session privately using the normal API and the fixture
-   profile, with `platform=instagram`, `allow_quickstart_creds=true` and a dedicated
-   external user identifier. This uses the same customer authorization flow.
-2. Save its ID with `gh secret set INSTAGRAM_REGRESSION_OAUTH_SESSION_ID` using
-   stdin. Do not put the hosted URL or session ID in a public Actions input,
-   issue, log, artifact or summary. Give the hosted link privately to the owner.
-3. Dispatch Regression Monitor with `instagram_mode=oauth` and complete the
-   Instagram login/consent as the ordinary user while the job polls the session.
-4. Require successful callback, the same live provider-verified ordinary username
-   and requested profile, `managed` connection and
-   a live profile response. Remove the temporary secret after acceptance. Update
-   `INSTAGRAM_REGRESSION_CONNECTION_TYPE` and pinned account ID after a permanent
-   managed reconnect; Connect may allocate a new account row. OAuth acceptance
-   verifies that returned row without silently switching the recurring fixture.
+1. Dispatch Regression Monitor on the owned source branch with
+   `instagram_mode=oauth`. Without a session secret, the runner uses the existing
+   GitHub regression API key to create a hosted quickstart session in the pinned
+   regression profile, with external user `ordinary-instagram-regression`.
+2. The operator retrieves that new session's hosted link privately through the
+   existing Railway read-only connection. Neither the URL, OAuth state nor session
+   ID is printed in public Actions logs, summaries or artifacts. Give the hosted
+   link privately to the account owner. An optional existing private session can
+   instead be supplied with `gh secret set INSTAGRAM_REGRESSION_OAUTH_SESSION_ID`.
+3. The owner logs in as `jackma9217` and completes Instagram consent while the job
+   polls (up to ten minutes). Creation of a link or a pending callback is not a PASS.
+4. Require the completed callback, the same live provider-verified ordinary
+   username, requested profile and managed connection. Update the recurring
+   `INSTAGRAM_REGRESSION_ACCOUNT_ID` from the successful callback. Remove any
+   temporary session secret after acceptance. The successful run produces the
+   trusted weekly OAuth receipt.
+
+An active BYO identity in the same workspace cannot be converted in place by
+Connect. If enrollment reports this conflict, its owner must disconnect only that
+dedicated BYO fixture before retrying. Existing `jackma9217` rows in other workspaces
+are not regression fixtures and must not be changed by this process.
 
 A missing credential, fixture, expired role audit, malformed response, plan gate,
 Meta error, missing readback, timeout or skipped prerequisite must be a failure.

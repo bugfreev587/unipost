@@ -2,6 +2,7 @@ import importlib.util
 import sys
 import os
 import io
+from contextlib import redirect_stdout
 import threading
 import tempfile
 import json
@@ -81,9 +82,13 @@ class RegressionTests(unittest.TestCase):
                 ig.Config.from_env({**ENV, 'INSTAGRAM_NON_ROLE_VERIFIED_AT': value})
 
     def test_known_meta_testers_are_rejected(self):
-        for name in ['jackma9217', 'magicxiaobo416', '@MagicXiaobo416']:
+        for name in ['magicxiaobo416', '@MagicXiaobo416']:
             with self.subTest(name=name), self.assertRaises(ig.Failure):
                 ig.Config.from_env({**ENV, 'INSTAGRAM_USERNAME': name})
+
+    def test_removed_tester_can_be_pinned_after_fresh_role_audit(self):
+        config = ig.Config.from_env({**ENV, 'INSTAGRAM_USERNAME': 'jackma9217'})
+        self.assertEqual(config.username, 'jackma9217')
 
     def test_live_profile_is_called_even_if_local_health_ok(self):
         self.api.profile_error = 'IGApiException code 100 Unsupported request - method type: get'
@@ -192,6 +197,18 @@ class RegressionTests(unittest.TestCase):
             return self.api(method, path, body, headers)
         with self.assertRaisesRegex(ig.Failure, 'deadline'):
             ig.publish(self.config, api, 'https://example.com/canary.jpg', deadline_seconds=0, claim=lambda _: None)
+
+    def test_oauth_can_create_private_session_without_logging_its_capability(self):
+        self.api.account['connection_type'] = 'managed'
+        output = io.StringIO()
+        with patch.dict(os.environ, {'INSTAGRAM_OAUTH_SESSION_ID': ''}), redirect_stdout(output):
+            ig.oauth(self.config, self.api, 'profile', deadline_seconds=0)
+        created = [c for c in self.api.calls if c[0] == 'POST' and c[1] == '/v1/connect/sessions']
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0][2], dict(platform='instagram', profile_id='profile',
+                         external_user_id='ordinary-instagram-regression', allow_quickstart_creds=True))
+        self.assertNotIn('https://app.unipost.dev/connect/', output.getvalue())
+        self.assertNotIn('session=session', output.getvalue())
 
     def test_oauth_accepts_new_managed_row_only_after_live_identity_verification(self):
         self.api.session['completed_social_account_id'] = 'new-managed-id'
