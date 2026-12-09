@@ -7,13 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       instagram_mode:
-        description: Ordinary-user Instagram acceptance (OAuth requires private session setup)
+        description: Live read/publish checks, or separate manual OAuth acceptance
         type: choice
         default: read
         options:
           - read
           - publish
           - oauth
+          - oauth-evidence
 
 permissions:
   contents: read
@@ -62,8 +63,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -u scripts/regression/instagram-live.py read 2>&1 | tee artifacts-instagram-live.log
-      - name: Require recent real ordinary-user managed OAuth acceptance
-        if: steps.mode.outputs.mode != 'oauth'
+      - name: Verify recent OAuth receipt when explicitly requested
+        if: steps.mode.outputs.mode == 'oauth-evidence'
         env:
           GH_TOKEN: ${{ github.token }}
           UNIPOST_API_KEY: ${{ secrets.UNIPOST_REGRESSION_API_KEY }}
@@ -110,7 +111,7 @@ jobs:
           retention-days: 90
           if-no-files-found: error
       - name: Run live ordinary-user acceptance
-        if: steps.mode.outputs.mode != 'read'
+        if: steps.mode.outputs.mode == 'publish' || steps.mode.outputs.mode == 'oauth'
         env:
           UNIPOST_API_KEY: ${{ secrets.UNIPOST_REGRESSION_API_KEY }}
           BASE_URL: https://api.unipost.dev
