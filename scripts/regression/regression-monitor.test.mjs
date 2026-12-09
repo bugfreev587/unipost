@@ -34,3 +34,25 @@ test('smoke regression treats plan gates as capability skips', () => {
   assert.match(smoke, /skip "long-caption test" "platform plan-gated"/);
   assert.match(smoke, /skip "thread validation tests" "platform plan-gated"/);
 });
+
+
+test('live Instagram checks do not require a recent interactive OAuth receipt', () => {
+  const instagram = workflow.split('  smoke:')[0];
+  const steps = instagram.split(/      - name: /).slice(1);
+  const stepFor = (command) => steps.find(step => step.includes(command));
+  const condition = (step) => step.match(/\n        if: (.+)/)?.[1];
+  const enabled = (expression, mode) => Function('mode', 'return ' + expression
+    .replaceAll('steps.mode.outputs.mode', 'mode'))(mode);
+  const receiptStep = stepFor('instagram-live.py oauth-evidence');
+  const liveStep = stepFor('instagram-live.py read');
+  const acceptanceStep = stepFor('instagram-live.py "$MODE"');
+  assert.match(instagram, /          - oauth-evidence\n/);
+  for (const mode of ['read', 'publish', 'oauth', 'oauth-evidence']) {
+    assert.equal(enabled(condition(receiptStep), mode), mode === 'oauth-evidence',
+      `receipt validation must be explicit, mode=${mode}`);
+    assert.equal(enabled(condition(liveStep), mode), mode !== 'oauth',
+      `live provider check must run before read/publish, mode=${mode}`);
+    assert.equal(enabled(condition(acceptanceStep), mode), ['publish', 'oauth'].includes(mode),
+      `full acceptance must run only for publish or oauth, mode=${mode}`);
+  }
+});

@@ -98,11 +98,16 @@ It never selects a replacement account when its pinned account is missing or bro
 - Hourly schedule: list accounts, require the pinned active identity and connection
   type, then call `/v1/accounts/{id}/instagram/profile`. This endpoint fetches Meta
   live; it does not accept cached account health as proof of provider access.
-  Also require a successful ordinary-user **managed OAuth** receipt from the last
-  seven days. An existing readable BYO token alone cannot make onboarding green.
-  A missing/stale receipt fails and alerts; the owner must complete fresh OAuth.
-  Receipts are uploaded only after the manual OAuth run succeeds, and are checked
-  against the ordinary username, profile, managed connection and completion time.
+  Live read/publish checks do not require a recent interactive OAuth receipt:
+  an expired human acceptance record is not a provider outage. Provider errors,
+  wrong identity, inactive connections and stale role audits still fail and alert.
+- Manual `oauth`: verify a fresh hosted connection through its completed callback
+  and live ordinary-user identity. This is a separate onboarding acceptance test;
+  hourly profile reads and daily publishing do not prove new onboarding works.
+- Manual `oauth-evidence`: explicitly verify a successful trusted managed OAuth
+  receipt from the last seven days. Missing, expired or untrusted receipts fail
+  this mode only. The owner must run `oauth` and complete consent to renew it.
+  Routine dashboard reconnects do not automatically create GitHub test receipts.
 - Daily at 16:30 UTC: also create one public image post using the repository-owned
   immutable JPEG fixture URL. Poll the post for up to ten minutes, require exactly
   one Instagram result in `published` state with an external ID and permalink,
@@ -169,7 +174,7 @@ updates the recurring ID from that row. Never select an unrelated customer's row
    username, requested profile and managed connection. Update the recurring
    `INSTAGRAM_REGRESSION_ACCOUNT_ID` from the successful callback. Remove any
    temporary session secret after acceptance. The successful run produces the
-   trusted weekly OAuth receipt.
+   trusted OAuth receipt for optional manual `oauth-evidence` verification.
 
 An active BYO identity in the same workspace cannot be converted in place by
 Connect. If enrollment reports this conflict, its owner must disconnect only that
@@ -218,4 +223,5 @@ another interactive login. It does not bypass workflow/event/repository/run/job,
 identity or freshness checks. Other source SHAs remain rejected unless they are on
 main or the currently reviewed branch. Clear the bootstrap variable after a
 successful ordinary-user OAuth renewal on main; the receipt still expires after
-seven days even while the variable exists.
+seven days even while the variable exists. This expiry affects explicit
+`oauth-evidence` checks only, not scheduled provider reads or publishing.
