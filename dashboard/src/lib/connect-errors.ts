@@ -15,6 +15,12 @@ export function getConnectErrorPresentation(
 ): ConnectErrorPresentation {
   const reason = (raw || "").trim();
 
+  if (reason === "account_ownership_conflict") {
+    return {
+      title: "Account already connected",
+      body: "This social account is already connected in this workspace and cannot be reassigned through Hosted Connect. Your existing connection and post history are unchanged. Use a separate unassigned social account to test Hosted Connect, or contact the workspace owner.",
+    };
+  }
   if (reason === "facebook_page_not_available") {
     return {
       title: "Facebook Page unavailable",

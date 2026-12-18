@@ -6,12 +6,18 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/xiaoboyu/unipost-api/internal/db"
 	"github.com/xiaoboyu/unipost-api/internal/integrationlogs"
 )
 
 type hostedConnectOutcomeWriter interface {
 	WriteSync(context.Context, integrationlogs.Event) error
+}
+
+type hostedConnectFailureStore interface {
+	RecordConnectSessionFailure(context.Context, db.RecordConnectSessionFailureParams) (int64, error)
 }
 
 type hostedConnectAttempt struct {
@@ -24,9 +30,10 @@ type hostedConnectAttempt struct {
 }
 
 type hostedConnectOutcome struct {
-	ctx     context.Context
-	writer  hostedConnectOutcomeWriter
-	attempt hostedConnectAttempt
+	ctx          context.Context
+	writer       hostedConnectOutcomeWriter
+	sessionStore hostedConnectFailureStore
+	attempt      hostedConnectAttempt
 
 	mu    sync.Mutex
 	event integrationlogs.Event
@@ -109,12 +116,22 @@ func (o *hostedConnectOutcome) persist() {
 		return
 	}
 	o.once.Do(func() {
-		if o.writer == nil {
-			return
-		}
 		o.mu.Lock()
 		event := o.event
 		o.mu.Unlock()
+		// Persist independently of logs and request cancellation. Never rewrite a
+		// completed/cancelled/expired session, including a concurrent replay.
+		if o.sessionStore != nil && event.Action == integrationlogs.ActionAccountConnectCallbackFailed && event.ErrorCode != "connect_session_not_pending" {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(o.ctx), 5*time.Second)
+			defer cancel()
+			terminal := event.ErrorCode != "facebook_page_not_available" && event.ErrorCode != "facebook_page_permission_required"
+			if _, err := o.sessionStore.RecordConnectSessionFailure(ctx, db.RecordConnectSessionFailureParams{ID: o.attempt.SessionID, ErrorCode: event.ErrorCode, Terminal: terminal}); err != nil {
+				slog.Error("hosted_connect_session_failure_write_failed", "session_id", o.attempt.SessionID, "request_id", o.attempt.RequestID)
+			}
+		}
+		if o.writer == nil {
+			return
+		}
 		if err := o.writer.WriteSync(o.ctx, event); err != nil {
 			slog.Error("hosted_connect_outcome_log_write_failed",
 				"workspace_id", o.attempt.WorkspaceID,

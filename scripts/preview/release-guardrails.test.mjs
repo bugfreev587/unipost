@@ -19,8 +19,9 @@ const postgresTestsByPackage = {
     "TestMigrationGatePostgresExcludesHistoricalRunMigrationsUntilBackupVerified",
     "TestMigrationGatePostgresConcurrentPreDeploysCreateOneBackup",
     "TestMigrationGatePostgresReplacementAfterLockedOrphanCreatesFreshBackup",
-    "TestRequireCurrentSchemaRejects124AndAccepts137",
+    "TestRequireCurrentSchemaRejects124AndAccepts138",
     "TestRequireCurrentSchemaRejectsNewerDatabaseAsUnsafeRollback",
+    "TestConnectSessionFailurePostgres",
     "TestMigration133UpgradeAndGuardedDown",
     "TestPublishingRestrictionFailedRecipientUpgradeConvergesAfterExecuted124",
     "TestPublishingRestrictionRecipientOwnerSnapshotUpgradeAndDown",
@@ -339,7 +340,7 @@ test("publishing restriction CI guard rejects semantic workflow mutations", asyn
       "test_selector='(?:",
     ),
     "stale schema selector": (source) => source.replaceAll(
-      "TestRequireCurrentSchemaRejects124AndAccepts137",
+      "TestRequireCurrentSchemaRejects124AndAccepts138",
       "TestRequireCurrentSchemaRejects124AndAccepts135",
     ),
     "missing request events database URL": (source) => source.replace(

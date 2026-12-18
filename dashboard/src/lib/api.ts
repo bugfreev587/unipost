@@ -2472,7 +2472,9 @@ export interface ConnectSession {
   external_user_email?: string;
   return_url?: string;
   allow_quickstart_creds?: boolean;
-  status: "pending" | "completed" | "expired" | "cancelled";
+  status: "pending" | "completed" | "expired" | "cancelled" | "failed";
+  error_code?: string;
+  failed_at?: string;
   url?: string;
   expires_at: string;
   created_at: string;

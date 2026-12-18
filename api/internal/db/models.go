@@ -372,6 +372,9 @@ type ConnectSession struct {
 	CompletedAt              pgtype.Timestamptz `json:"completed_at"`
 	AllowQuickstartCreds     bool               `json:"allow_quickstart_creds"`
 	XAppMode                 pgtype.Text        `json:"x_app_mode"`
+	CallbackClaimedAt        pgtype.Timestamptz `json:"callback_claimed_at"`
+	ErrorCode                pgtype.Text        `json:"error_code"`
+	FailedAt                 pgtype.Timestamptz `json:"failed_at"`
 }
 
 type EmailPreference struct {

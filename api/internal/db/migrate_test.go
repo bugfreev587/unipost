@@ -87,8 +87,8 @@ func TestRunMigrationsAppliesAllEmbeddedMigrationsWithGoose(t *testing.T) {
 	`).Scan(&version); err != nil {
 		t.Fatalf("read final Goose version: %v", err)
 	}
-	if version != 137 {
-		t.Fatalf("final Goose version = %d, want 137", version)
+	if version != 138 {
+		t.Fatalf("final Goose version = %d, want 138", version)
 	}
 	timezoneTx, err := database.Begin()
 	if err != nil {
@@ -225,11 +225,9 @@ func TestLatestEmbeddedMigrationVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// This staging hotfix carries dev's additive 136 (publishing pull object
-	// lifecycle) ahead of its feature code so the goose default no-out-of-order
-	// rule holds at the next dev -> staging promotion, and takes 137 itself.
-	if version != 137 {
-		t.Fatalf("latest embedded migration version = %d, want 137", version)
+	// Migration 138 adds Hosted Connect callback outcomes and replay claims.
+	if version != 138 {
+		t.Fatalf("latest embedded migration version = %d, want 138", version)
 	}
 }
 
