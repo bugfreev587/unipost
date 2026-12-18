@@ -26,3 +26,13 @@ test("Facebook Hosted Connect reasons have actionable presentations", () => {
 test("non-Facebook unknown reasons preserve existing behavior", () => {
   assert.equal(getConnectErrorPresentation("legacy_reason", "linkedin").body, "legacy_reason");
 });
+
+
+test("ownership conflict guidance preserves connections and reveals no owner", () => {
+  for (const platform of ["youtube", "facebook"]) {
+    const result = getConnectErrorPresentation("account_ownership_conflict", platform);
+    assert.equal(result.title, "Account already connected");
+    assert.match(result.body, /existing connection and post history are unchanged/);
+    assert.match(result.body, /separate unassigned social account/);
+  }
+});

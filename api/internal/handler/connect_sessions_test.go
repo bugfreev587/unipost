@@ -2015,10 +2015,8 @@ func TestConnectCallbackConcurrentCompletionPublishesOnlyWinner(t *testing.T) {
 		t.Fatal(err)
 	}
 	fdb := &connectSessionTestDB{
-		platform:                   "threads",
-		allowQuickstart:            true,
-		completionRaceParticipants: 2,
-		completionRaceRelease:      make(chan struct{}),
+		platform:        "threads",
+		allowQuickstart: true,
 	}
 	bus := &recordingConnectBus{}
 	recorders := []*httptest.ResponseRecorder{httptest.NewRecorder(), httptest.NewRecorder()}
@@ -2055,13 +2053,11 @@ func TestConnectCallbackConcurrentCompletionPublishesOnlyWinner(t *testing.T) {
 	if bus.calls != 1 || bus.workspaceID != "ws_1" {
 		t.Fatalf("event calls/workspace = %d/%q, want 1/ws_1", bus.calls, bus.workspaceID)
 	}
-	if fdb.completionClaimCalls != 2 || fdb.completedAcctID != "sa_concurrent" {
+	if fdb.completionClaimCalls != 1 || fdb.completedAcctID != "sa_concurrent" {
 		t.Fatalf("completion calls/account = %d/%q", fdb.completionClaimCalls, fdb.completedAcctID)
 	}
-	for index, store := range stores {
-		if store.saveCalls != 1 {
-			t.Fatalf("store %d save calls = %d, want 1", index, store.saveCalls)
-		}
+	if stores[0].saveCalls+stores[1].saveCalls != 1 {
+		t.Fatal("duplicate callback saved account")
 	}
 }
 
@@ -2167,6 +2163,12 @@ type connectSessionTestDB struct {
 	managedSharingProviderIdentity string
 	managedSharingBlocked          bool
 	managedSharingErr              error
+	callbackClaimed                bool
+	cancelOnClaim                  context.CancelFunc
+	cancellationErr                error
+	failureCode                    string
+	failureTime                    pgtype.Timestamptz
+	returnURL                      pgtype.Text
 	completionClaimCalls           int
 	completionClaimErr             error
 	completionClaimed              bool
@@ -2180,7 +2182,35 @@ type connectSessionTestDB struct {
 	existingExternalUserPlatformAccountCount int32
 }
 
-func (f *connectSessionTestDB) Exec(_ context.Context, query string, _ ...interface{}) (pgconn.CommandTag, error) {
+func (f *connectSessionTestDB) Exec(_ context.Context, query string, args ...interface{}) (pgconn.CommandTag, error) {
+	if strings.Contains(query, "-- name: ClaimConnectSessionCallback") {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.callbackClaimed || f.completionClaimed || f.statusOrDefault() != "pending" {
+			return pgconn.NewCommandTag("UPDATE 0"), nil
+		}
+		f.callbackClaimed = true
+		if f.cancelOnClaim != nil {
+			f.cancelOnClaim()
+		}
+		return pgconn.NewCommandTag("UPDATE 1"), nil
+	}
+	if strings.Contains(query, "-- name: RecordConnectSessionFailure") {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.statusOrDefault() != "pending" || f.completionClaimed {
+			return pgconn.NewCommandTag("UPDATE 0"), nil
+		}
+		terminal, _ := args[0].(bool)
+		if terminal {
+			f.status = "failed"
+		} else {
+			f.callbackClaimed = false
+		}
+		f.failureCode, _ = args[1].(string)
+		f.failureTime = pgtype.Timestamptz{Time: time.Now(), Valid: true}
+		return pgconn.NewCommandTag("UPDATE 1"), nil
+	}
 	if strings.Contains(query, "-- name: MarkSocialAccountReconnectRequired") {
 		f.reconnectRequiredCalls++
 		if f.reconnectRequiredErr != nil {
@@ -2199,7 +2229,7 @@ func (f *connectSessionTestDB) Query(context.Context, string, ...interface{}) (p
 	return nil, fmt.Errorf("unexpected Query")
 }
 
-func (f *connectSessionTestDB) QueryRow(_ context.Context, query string, args ...interface{}) pgx.Row {
+func (f *connectSessionTestDB) QueryRow(ctx context.Context, query string, args ...interface{}) pgx.Row {
 	switch {
 	case strings.Contains(query, "-- name: GetProfile"):
 		f.mu.Lock()
@@ -2301,20 +2331,20 @@ func (f *connectSessionTestDB) QueryRow(_ context.Context, query string, args ..
 		}
 		return f.connectSessionRow(platform, "pending", "", externalUserID, externalEmail, returnURL, oauthState, pkceVerifier, expiresAt, allowQuickstart)
 	case strings.Contains(query, "-- name: GetConnectSessionByIDOnly"):
-		return f.connectSessionRow(f.platform, f.statusOrDefault(), f.completedAcctID, "user_123", pgtype.Text{}, pgtype.Text{}, "state_1", pgtype.Text{}, futureTimestamptz(), f.allowQuickstart)
+		return f.connectSessionRow(f.platform, f.statusOrDefault(), f.completedAcctID, "user_123", pgtype.Text{}, f.returnURL, "state_1", pgtype.Text{}, futureTimestamptz(), f.allowQuickstart)
 	case strings.Contains(query, "-- name: GetConnectSessionByOAuthState"):
 		f.mu.Lock()
 		completedAcctID := f.completedAcctID
 		status := f.statusOrDefault()
 		f.mu.Unlock()
-		return f.connectSessionRow(f.platform, status, completedAcctID, "user_123", pgtype.Text{}, pgtype.Text{}, "state_1", pgtype.Text{}, futureTimestamptz(), f.allowQuickstart)
+		return f.connectSessionRow(f.platform, status, completedAcctID, "user_123", pgtype.Text{}, f.returnURL, "state_1", pgtype.Text{}, futureTimestamptz(), f.allowQuickstart)
 	case strings.Contains(query, "-- name: SetConnectSessionXAppModeIfNull"):
 		f.setSessionXAppModeCalls++
 		if f.xAppMode.Valid {
 			return scanRow{err: pgx.ErrNoRows}
 		}
 		f.xAppMode, _ = args[1].(pgtype.Text)
-		return f.connectSessionRow(f.platform, f.statusOrDefault(), f.completedAcctID, "user_123", pgtype.Text{}, pgtype.Text{}, "state_1", pgtype.Text{}, futureTimestamptz(), f.allowQuickstart)
+		return f.connectSessionRow(f.platform, f.statusOrDefault(), f.completedAcctID, "user_123", pgtype.Text{}, f.returnURL, "state_1", pgtype.Text{}, futureTimestamptz(), f.allowQuickstart)
 	case strings.Contains(query, "-- name: FindActiveManagedSocialAccountByExternalAccount"):
 		if f.activeAccountLookupErr != nil {
 			return scanRow{err: f.activeAccountLookupErr}
@@ -2351,6 +2381,15 @@ func (f *connectSessionTestDB) QueryRow(_ context.Context, query string, args ..
 			id = "sa_upserted_1"
 		}
 		return f.socialAccountRow(id, f.platform, stringArg(args, 5), pgTextString(args, 11), "active")
+	case strings.Contains(query, "-- name: MarkConnectSessionCancelled"):
+		if ctx.Err() != nil {
+			return scanRow{err: ctx.Err()}
+		}
+		if f.cancellationErr != nil {
+			return scanRow{err: f.cancellationErr}
+		}
+		f.status = "cancelled"
+		return f.connectSessionRow(f.platform, "cancelled", "", "user_123", pgtype.Text{}, f.returnURL, "state_1", pgtype.Text{}, futureTimestamptz(), f.allowQuickstart)
 	case strings.Contains(query, "-- name: MarkConnectSessionCompleted"):
 		return f.completeConnectSessionRow(args)
 	default:
@@ -2388,7 +2427,7 @@ func (f *connectSessionTestDB) completeConnectSessionRow(args []interface{}) pgx
 			f.completedAcctID = completedID.String
 		}
 	}
-	return f.connectSessionRow(f.platform, "completed", f.completedAcctID, "user_123", pgtype.Text{}, pgtype.Text{}, "state_1", pgtype.Text{}, futureTimestamptz(), f.allowQuickstart)
+	return f.connectSessionRow(f.platform, "completed", f.completedAcctID, "user_123", pgtype.Text{}, f.returnURL, "state_1", pgtype.Text{}, futureTimestamptz(), f.allowQuickstart)
 }
 
 func (f *connectSessionTestDB) captureSavedMetadata(args []interface{}, index int) {
@@ -2436,6 +2475,9 @@ func (f *connectSessionTestDB) connectSessionRow(platform, status, completedAcct
 		completedAt,
 		allowQuickstart,
 		f.xAppMode,
+		pgtype.Timestamptz{},
+		pgtype.Text{String: f.failureCode, Valid: f.failureCode != ""},
+		f.failureTime,
 	}}
 }
 
@@ -2611,4 +2653,136 @@ func (f fakeOAuthConnector) FetchProfile(context.Context, string) (*connect.Prof
 
 func (f fakeOAuthConnector) Refresh(context.Context, string) (*connect.TokenSet, error) {
 	return nil, fmt.Errorf("unexpected refresh")
+}
+
+func TestConnectOwnershipFailureIsVisibleWhilePolling(t *testing.T) {
+	fdb := &connectSessionTestDB{platform: "youtube", allowQuickstart: true}
+	writer := &recordingOutcomeWriter{}
+	store := &fakeManagedOwnershipStore{checkDecision: connectownership.Decision{Kind: connectownership.Conflict, ConflictClass: connectownership.ConflictOwnerBYO, MatchCount: 1}}
+	h := newOutcomeCallbackTestHandler(t, fdb, fakeOAuthConnector{platform: "youtube"}, writer, store)
+	rec := runOutcomeCallback(h, "youtube", "code=auth-code&state=state_1")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("callback status=%d", rec.Code)
+	}
+	poll := httptest.NewRecorder()
+	req := withChiParam(httptest.NewRequest(http.MethodGet, "/v1/connect/sessions/cs_1", nil), "id", "cs_1")
+	req = req.WithContext(auth.SetWorkspaceID(req.Context(), "ws_1"))
+	NewConnectSessionHandler(db.New(fdb), "https://app.example.com", nil).Get(poll, req)
+	var body struct {
+		Data struct {
+			Status    string     `json:"status"`
+			ErrorCode string     `json:"error_code"`
+			FailedAt  *time.Time `json:"failed_at"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(poll.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if poll.Code != 200 || body.Data.Status != "failed" || body.Data.ErrorCode != "account_ownership_conflict" || body.Data.FailedAt == nil {
+		t.Fatalf("poll=%d %s", poll.Code, poll.Body.String())
+	}
+	if store.saveCalls != 0 || fdb.completedAcctID != "" {
+		t.Fatal("ownership failure changed account")
+	}
+}
+
+func TestConnectOwnershipConflictRedirectAndPublicFailure(t *testing.T) {
+	fdb := &connectSessionTestDB{platform: "youtube", allowQuickstart: true, returnURL: pgtype.Text{String: "https://customer.example/return?source=pilot", Valid: true}}
+	writer := &recordingOutcomeWriter{}
+	store := &fakeManagedOwnershipStore{checkDecision: connectownership.Decision{Kind: connectownership.Conflict, ConflictClass: connectownership.ConflictOwnerBYO, MatchCount: 1}}
+	h := newOutcomeCallbackTestHandler(t, fdb, fakeOAuthConnector{platform: "youtube"}, writer, store)
+	rec := runOutcomeCallback(h, "youtube", "code=auth-code&state=state_1")
+	if rec.Code != 302 || !strings.Contains(rec.Header().Get("Location"), "connect_status=error") || !strings.Contains(rec.Header().Get("Location"), "reason=account_ownership_conflict") || !strings.Contains(rec.Header().Get("Location"), "source=pilot") {
+		t.Fatalf("redirect=%d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	poll := httptest.NewRecorder()
+	req := withChiParam(httptest.NewRequest(http.MethodGet, "/v1/public/connect/sessions/cs_1?state=state_1", nil), "id", "cs_1")
+	NewConnectSessionHandler(db.New(fdb), "https://app.example.com", nil).PublicGet(poll, req)
+	if poll.Code != 200 || !strings.Contains(poll.Body.String(), `"status":"failed"`) || !strings.Contains(poll.Body.String(), `"error_code":"account_ownership_conflict"`) {
+		t.Fatalf("public poll=%d %s", poll.Code, poll.Body.String())
+	}
+	for _, secret := range []string{"user_123", "ws_1", "pr_1", "state_1"} {
+		if strings.Contains(poll.Body.String(), secret) {
+			t.Fatalf("public view leaked %s", secret)
+		}
+	}
+}
+
+func TestConnectFailureDoesNotRewriteTerminalSession(t *testing.T) {
+	for _, status := range []string{"completed", "cancelled", "expired", "failed"} {
+		t.Run(status, func(t *testing.T) {
+			fdb := &connectSessionTestDB{platform: "youtube", status: status, allowQuickstart: true}
+			writer := &recordingOutcomeWriter{}
+			h := newOutcomeCallbackTestHandler(t, fdb, fakeOAuthConnector{platform: "youtube"}, writer, defaultOutcomeOwnershipStore())
+			runOutcomeCallback(h, "youtube", "error=server_error&state=state_1")
+			if fdb.status != status || fdb.failureCode != "" {
+				t.Fatalf("terminal session changed: %+v", fdb)
+			}
+			runOutcomeCallback(h, "youtube", "code=auth-code&state=state_1")
+			if fdb.status != status || fdb.failureCode != "" {
+				t.Fatal("replay changed terminal outcome")
+			}
+		})
+	}
+}
+
+func TestConnectOAuthProviderFailureIsPersistedWithoutLogWriter(t *testing.T) {
+	fdb := &connectSessionTestDB{platform: "youtube", allowQuickstart: true}
+	h := newOutcomeCallbackTestHandler(t, fdb, fakeOAuthConnector{platform: "youtube"}, nil, defaultOutcomeOwnershipStore())
+	runOutcomeCallback(h, "youtube", "error=server_error&error_description=provider-secret&state=state_1")
+	if fdb.status != "failed" || fdb.failureCode != "server_error" || !fdb.failureTime.Valid {
+		t.Fatalf("session not failed: status=%s error=%s", fdb.status, fdb.failureCode)
+	}
+}
+
+type blockedConnectExchange struct {
+	fakeOAuthConnector
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c blockedConnectExchange) ExchangeCode(ctx context.Context, view connect.SessionView, code string) (*connect.TokenSet, error) {
+	close(c.entered)
+	<-c.release
+	return c.fakeOAuthConnector.ExchangeCode(ctx, view, code)
+}
+func TestConnectCallbackReplayCannotFailInFlightSuccess(t *testing.T) {
+	fdb := &connectSessionTestDB{platform: "youtube", allowQuickstart: true}
+	encryptor, err := appcrypto.NewAESEncryptor(strings.Repeat("01", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := blockedConnectExchange{fakeOAuthConnector: fakeOAuthConnector{platform: "youtube"}, entered: make(chan struct{}), release: make(chan struct{})}
+	h := NewConnectCallbackHandler(db.New(fdb), encryptor, &recordingConnectBus{}, connect.NewRegistry(c), "https://api.example.com", nil, defaultOutcomeOwnershipStore())
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- runOutcomeCallback(h, "youtube", "code=auth-code&state=state_1") }()
+	<-c.entered
+	replay := newOutcomeCallbackTestHandler(t, fdb, fakeOAuthConnector{platform: "youtube", exchangeErr: errors.New("already redeemed")}, nil, defaultOutcomeOwnershipStore())
+	rec := runOutcomeCallback(replay, "youtube", "code=auth-code&state=state_1")
+	close(c.release)
+	winner := <-done
+	if rec.Code != http.StatusConflict || winner.Code != http.StatusOK || fdb.completedAcctID == "" || fdb.failureCode != "" {
+		t.Fatalf("replay=%d winner=%d account=%s failure=%s", rec.Code, winner.Code, fdb.completedAcctID, fdb.failureCode)
+	}
+}
+
+func TestConnectCancellationSurvivesClientDisconnect(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fdb := &connectSessionTestDB{platform: "youtube", allowQuickstart: true, cancelOnClaim: cancel}
+	h := newOutcomeCallbackTestHandler(t, fdb, fakeOAuthConnector{platform: "youtube"}, nil, defaultOutcomeOwnershipStore())
+	req := withChiParam(httptest.NewRequest(http.MethodGet, "/v1/connect/callback/youtube?error=access_denied&state=state_1", nil).WithContext(ctx), "platform", "youtube")
+	rec := httptest.NewRecorder()
+	h.Callback(rec, req)
+	if fdb.status != "cancelled" || rec.Code != http.StatusOK {
+		t.Fatalf("status=%s response=%d", fdb.status, rec.Code)
+	}
+}
+func TestConnectCancellationStorageFailureDoesNotReportCancelled(t *testing.T) {
+	fdb := &connectSessionTestDB{platform: "youtube", allowQuickstart: true, cancellationErr: errors.New("database failure")}
+	h := newOutcomeCallbackTestHandler(t, fdb, fakeOAuthConnector{platform: "youtube"}, nil, defaultOutcomeOwnershipStore())
+	rec := runOutcomeCallback(h, "youtube", "error=access_denied&state=state_1")
+	if rec.Code != http.StatusServiceUnavailable || fdb.failureCode != "session_cancellation_failed" || fdb.status != "failed" {
+		t.Fatalf("response=%d status=%s error=%s", rec.Code, fdb.status, fdb.failureCode)
+	}
 }

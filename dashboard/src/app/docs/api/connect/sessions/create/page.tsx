@@ -22,7 +22,7 @@ const RESPONSE_201_FIELDS: ApiFieldItem[] = [
   { name: "url", type: "string", description: "Hosted onboarding URL to redirect the user to." },
   { name: "allow_quickstart_creds", type: "boolean", description: "Whether this session is allowed to fall back to UniPost's shared Quickstart OAuth app when no workspace-specific credentials exist. Workspace credentials still take priority when present." },
   { name: "managed_account_id", type: "string", description: "Present after the session completes. Alias of completed_social_account_id for hosted Connect callers." },
-  { name: "status", type: "string", description: <>Session lifecycle state. Create responses start as pending.<EnumValues values={["pending", "completed", "expired", "cancelled"]} /></> },
+  { name: "status", type: "string", description: <>Session lifecycle state. Create responses start as pending.<EnumValues values={["pending", "completed", "expired", "cancelled", "failed"]} /></> },
   { name: "expires_at", type: "string | null", description: "Expiration timestamp for the hosted session. New sessions expire after 30 minutes." },
 ];
 
