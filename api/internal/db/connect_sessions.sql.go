@@ -11,6 +11,21 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimConnectSessionCallback = `-- name: ClaimConnectSessionCallback :execrows
+UPDATE connect_sessions
+SET callback_claimed_at = NOW()
+WHERE id = $1 AND status = 'pending' AND expires_at > NOW()
+  AND callback_claimed_at IS NULL
+`
+
+func (q *Queries) ClaimConnectSessionCallback(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, claimConnectSessionCallback, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const createConnectSession = `-- name: CreateConnectSession :one
 INSERT INTO connect_sessions (
   profile_id, platform, external_user_id, external_user_email,
@@ -19,7 +34,7 @@ INSERT INTO connect_sessions (
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 RETURNING id, profile_id, platform, external_user_id, external_user_email,
   return_url, status, completed_social_account_id, oauth_state, pkce_verifier,
-  expires_at, created_at, completed_at, allow_quickstart_creds, x_app_mode
+  expires_at, created_at, completed_at, allow_quickstart_creds, x_app_mode, callback_claimed_at, error_code, failed_at
 `
 
 type CreateConnectSessionParams struct {
@@ -65,6 +80,9 @@ func (q *Queries) CreateConnectSession(ctx context.Context, arg CreateConnectSes
 		&i.CompletedAt,
 		&i.AllowQuickstartCreds,
 		&i.XAppMode,
+		&i.CallbackClaimedAt,
+		&i.ErrorCode,
+		&i.FailedAt,
 	)
 	return i, err
 }
@@ -83,7 +101,7 @@ func (q *Queries) ExpireConnectSession(ctx context.Context, id string) error {
 const getConnectSessionByID = `-- name: GetConnectSessionByID :one
 SELECT id, profile_id, platform, external_user_id, external_user_email,
   return_url, status, completed_social_account_id, oauth_state, pkce_verifier,
-  expires_at, created_at, completed_at, allow_quickstart_creds, x_app_mode
+  expires_at, created_at, completed_at, allow_quickstart_creds, x_app_mode, callback_claimed_at, error_code, failed_at
 FROM connect_sessions
 WHERE id = $1 AND profile_id = $2
 `
@@ -112,6 +130,9 @@ func (q *Queries) GetConnectSessionByID(ctx context.Context, arg GetConnectSessi
 		&i.CompletedAt,
 		&i.AllowQuickstartCreds,
 		&i.XAppMode,
+		&i.CallbackClaimedAt,
+		&i.ErrorCode,
+		&i.FailedAt,
 	)
 	return i, err
 }
@@ -119,7 +140,7 @@ func (q *Queries) GetConnectSessionByID(ctx context.Context, arg GetConnectSessi
 const getConnectSessionByIDOnly = `-- name: GetConnectSessionByIDOnly :one
 SELECT id, profile_id, platform, external_user_id, external_user_email,
   return_url, status, completed_social_account_id, oauth_state, pkce_verifier,
-  expires_at, created_at, completed_at, allow_quickstart_creds, x_app_mode
+  expires_at, created_at, completed_at, allow_quickstart_creds, x_app_mode, callback_claimed_at, error_code, failed_at
 FROM connect_sessions
 WHERE id = $1
 `
@@ -146,6 +167,9 @@ func (q *Queries) GetConnectSessionByIDOnly(ctx context.Context, id string) (Con
 		&i.CompletedAt,
 		&i.AllowQuickstartCreds,
 		&i.XAppMode,
+		&i.CallbackClaimedAt,
+		&i.ErrorCode,
+		&i.FailedAt,
 	)
 	return i, err
 }
@@ -153,7 +177,7 @@ func (q *Queries) GetConnectSessionByIDOnly(ctx context.Context, id string) (Con
 const getConnectSessionByOAuthState = `-- name: GetConnectSessionByOAuthState :one
 SELECT id, profile_id, platform, external_user_id, external_user_email,
   return_url, status, completed_social_account_id, oauth_state, pkce_verifier,
-  expires_at, created_at, completed_at, allow_quickstart_creds, x_app_mode
+  expires_at, created_at, completed_at, allow_quickstart_creds, x_app_mode, callback_claimed_at, error_code, failed_at
 FROM connect_sessions
 WHERE oauth_state = $1
 `
@@ -177,6 +201,9 @@ func (q *Queries) GetConnectSessionByOAuthState(ctx context.Context, oauthState 
 		&i.CompletedAt,
 		&i.AllowQuickstartCreds,
 		&i.XAppMode,
+		&i.CallbackClaimedAt,
+		&i.ErrorCode,
+		&i.FailedAt,
 	)
 	return i, err
 }
@@ -188,7 +215,7 @@ SET status = 'cancelled',
 WHERE id = $1 AND status = 'pending'
 RETURNING id, profile_id, platform, external_user_id, external_user_email,
   return_url, status, completed_social_account_id, oauth_state, pkce_verifier,
-  expires_at, created_at, completed_at, allow_quickstart_creds, x_app_mode
+  expires_at, created_at, completed_at, allow_quickstart_creds, x_app_mode, callback_claimed_at, error_code, failed_at
 `
 
 func (q *Queries) MarkConnectSessionCancelled(ctx context.Context, id string) (ConnectSession, error) {
@@ -210,6 +237,9 @@ func (q *Queries) MarkConnectSessionCancelled(ctx context.Context, id string) (C
 		&i.CompletedAt,
 		&i.AllowQuickstartCreds,
 		&i.XAppMode,
+		&i.CallbackClaimedAt,
+		&i.ErrorCode,
+		&i.FailedAt,
 	)
 	return i, err
 }
@@ -217,12 +247,14 @@ func (q *Queries) MarkConnectSessionCancelled(ctx context.Context, id string) (C
 const markConnectSessionCompleted = `-- name: MarkConnectSessionCompleted :one
 UPDATE connect_sessions
 SET status = 'completed',
+    error_code = NULL,
+    failed_at = NULL,
     completed_social_account_id = $2,
     completed_at = NOW()
 WHERE id = $1 AND status = 'pending'
 RETURNING id, profile_id, platform, external_user_id, external_user_email,
   return_url, status, completed_social_account_id, oauth_state, pkce_verifier,
-  expires_at, created_at, completed_at, allow_quickstart_creds, x_app_mode
+  expires_at, created_at, completed_at, allow_quickstart_creds, x_app_mode, callback_claimed_at, error_code, failed_at
 `
 
 type MarkConnectSessionCompletedParams struct {
@@ -249,8 +281,34 @@ func (q *Queries) MarkConnectSessionCompleted(ctx context.Context, arg MarkConne
 		&i.CompletedAt,
 		&i.AllowQuickstartCreds,
 		&i.XAppMode,
+		&i.CallbackClaimedAt,
+		&i.ErrorCode,
+		&i.FailedAt,
 	)
 	return i, err
+}
+
+const recordConnectSessionFailure = `-- name: RecordConnectSessionFailure :execrows
+UPDATE connect_sessions
+SET status = CASE WHEN $1::BOOLEAN THEN 'failed' ELSE 'pending' END,
+    error_code = $2::TEXT,
+    failed_at = NOW(),
+    callback_claimed_at = CASE WHEN $1::BOOLEAN THEN callback_claimed_at ELSE NULL END
+WHERE id = $3 AND status = 'pending' AND expires_at > NOW()
+`
+
+type RecordConnectSessionFailureParams struct {
+	Terminal  bool   `json:"terminal"`
+	ErrorCode string `json:"error_code"`
+	ID        string `json:"id"`
+}
+
+func (q *Queries) RecordConnectSessionFailure(ctx context.Context, arg RecordConnectSessionFailureParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordConnectSessionFailure, arg.Terminal, arg.ErrorCode, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setConnectSessionXAppModeIfNull = `-- name: SetConnectSessionXAppModeIfNull :one
@@ -259,7 +317,7 @@ SET x_app_mode = $2
 WHERE id = $1 AND x_app_mode IS NULL
 RETURNING id, profile_id, platform, external_user_id, external_user_email,
   return_url, status, completed_social_account_id, oauth_state, pkce_verifier,
-  expires_at, created_at, completed_at, allow_quickstart_creds, x_app_mode
+  expires_at, created_at, completed_at, allow_quickstart_creds, x_app_mode, callback_claimed_at, error_code, failed_at
 `
 
 type SetConnectSessionXAppModeIfNullParams struct {
@@ -286,6 +344,9 @@ func (q *Queries) SetConnectSessionXAppModeIfNull(ctx context.Context, arg SetCo
 		&i.CompletedAt,
 		&i.AllowQuickstartCreds,
 		&i.XAppMode,
+		&i.CallbackClaimedAt,
+		&i.ErrorCode,
+		&i.FailedAt,
 	)
 	return i, err
 }

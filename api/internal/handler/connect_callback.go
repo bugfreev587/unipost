@@ -521,10 +521,25 @@ func (h *ConnectCallbackHandler) Callback(w http.ResponseWriter, r *http.Request
 					ExternalUserID: sess.ExternalUserID,
 					RequestID:      appmw.GetRequestID(r.Context()),
 				})
+				if sess.Platform != platformName || sess.Status != "pending" || sess.ExpiresAt.Time.Before(time.Now()) {
+					renderConnectError(w, http.StatusConflict, "This Connect link is unavailable.")
+					return
+				}
+				if !h.claimCallback(w, r, sess.ID) {
+					return
+				}
+				outcome.sessionStore = h.queries
 				w = wrapHostedConnectResponse(w, outcome)
 				if errParam == "access_denied" {
 					outcome.Cancel("access_denied")
-					_, _ = h.queries.MarkConnectSessionCancelled(r.Context(), sess.ID)
+					cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+					_, cancelErr := h.queries.MarkConnectSessionCancelled(cancelCtx, sess.ID)
+					cancel()
+					if cancelErr != nil {
+						outcome.Fail("session_cancellation_failed", "Hosted Connect could not persist cancellation.", nil)
+						renderConnectError(w, http.StatusServiceUnavailable, "Could not cancel this connection. Please create a new Connect link.")
+						return
+					}
 					publicReason := "access_denied"
 					if sess.Platform != "facebook" && strings.TrimSpace(errDesc) != "" {
 						publicReason = errDesc
@@ -594,6 +609,10 @@ func (h *ConnectCallbackHandler) Callback(w http.ResponseWriter, r *http.Request
 		renderConnectError(w, http.StatusGone, "This Connect link has expired.")
 		return
 	}
+	if !h.claimCallback(w, r, session.ID) {
+		return
+	}
+	outcome.sessionStore = h.queries
 	resolved, err := h.resolveConnectorForStoredMode(r.Context(), workspaceID, platformName, session.AllowQuickstartCreds, session.XAppMode)
 	if err != nil {
 		slog.Error("connect.callback: resolve connector failed", "platform", platformName, "workspace_id", workspaceID, "error_class", "connector_resolution_failed")
@@ -670,7 +689,7 @@ func (h *ConnectCallbackHandler) Callback(w http.ResponseWriter, r *http.Request
 	if ownershipDecision.Kind == connectownership.Conflict {
 		logManagedOwnershipConflict(workspaceID, platformName, ownershipDecision, nil)
 		outcome.Fail("account_ownership_conflict", "Hosted Connect failed while verifying account ownership.", nil)
-		renderConnectError(w, http.StatusConflict, "This social account is already connected and cannot be reassigned.")
+		h.redirectOwnershipConflict(w, r, session.ReturnUrl.String)
 		return
 	}
 
@@ -781,7 +800,7 @@ func (h *ConnectCallbackHandler) Callback(w http.ResponseWriter, r *http.Request
 		if errors.Is(err, connectownership.ErrOwnershipConflict) {
 			logManagedOwnershipConflict(workspaceID, platformName, ownershipDecision, err)
 			outcome.Fail("account_ownership_conflict", "Hosted Connect failed while verifying account ownership.", nil)
-			renderConnectError(w, http.StatusConflict, "This social account is already connected and cannot be reassigned.")
+			h.redirectOwnershipConflict(w, r, session.ReturnUrl.String)
 			return
 		}
 		if errors.Is(err, connectownership.ErrInvalidOwnershipRequest) {
@@ -901,6 +920,31 @@ func (h *ConnectCallbackHandler) redirectWithStatus(w http.ResponseWriter, r *ht
 	http.Redirect(w, r, returnURL+sep+q.Encode(), http.StatusFound)
 }
 
+// Claim before exchanging a single-use OAuth code. A replay must never
+// persist a failed outcome over another callback's in-flight success.
+func (h *ConnectCallbackHandler) claimCallback(w http.ResponseWriter, r *http.Request, sessionID string) bool {
+	rows, err := h.queries.ClaimConnectSessionCallback(r.Context(), sessionID)
+	if err != nil {
+		renderConnectError(w, http.StatusServiceUnavailable, "Could not start this connection. Please try again.")
+		return false
+	}
+	if rows != 1 {
+		renderConnectError(w, http.StatusConflict, "This connection is already being processed or the link is unavailable.")
+		return false
+	}
+	return true
+}
+
+// Keep the no-return-url 409 contract while notifying integrators with return_url.
+func (h *ConnectCallbackHandler) redirectOwnershipConflict(w http.ResponseWriter, r *http.Request, returnURL string) {
+	if returnURL != "" {
+		h.redirectWithStatus(w, r, returnURL, "error", "account_ownership_conflict", false)
+		return
+	}
+	presentation, _ := presentationForConnectReason("account_ownership_conflict")
+	renderConnectErrorPresentation(w, http.StatusConflict, presentation, false)
+}
+
 func nonEmpty(a, b string) string {
 	if a != "" {
 		return a
@@ -933,6 +977,8 @@ type connectErrorPresentation struct {
 
 func presentationForConnectReason(reason string) (connectErrorPresentation, bool) {
 	switch reason {
+	case "account_ownership_conflict":
+		return connectErrorPresentation{Title: "Account already connected", Body: "This social account is already connected in this workspace and cannot be reassigned through Hosted Connect. Your existing connection and post history are unchanged. Use a separate unassigned social account to test Hosted Connect, or contact the workspace owner."}, true
 	case string(connect.FacebookPageNotAvailable):
 		return connectErrorPresentation{Title: "Facebook Page unavailable", Body: facebookPageNotAvailableMessage}, true
 	case string(connect.FacebookPagePermissionRequired):

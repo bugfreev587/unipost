@@ -11,9 +11,11 @@ const PATH_FIELDS: ApiFieldItem[] = [
   { name: "session_id", type: "string", description: "Connect session ID such as cs_abc123." },
 ];
 const RESPONSE_200_FIELDS: ApiFieldItem[] = [
+  { name: "error_code", type: "string", description: "Present after an OAuth callback failure. account_ownership_conflict means an existing connection cannot be reassigned. No other user's identifiers are disclosed." },
+  { name: "failed_at", type: "string", description: "Timestamp of the latest failed OAuth callback. Terminal failures return status=failed; create a new session to retry. Actionable Facebook Page permission/selection failures remain pending and retryable with these error details until completion or expiry." },
   { name: "id", type: "string", description: "Connect session ID." },
-  { name: "status", type: "string", description: <>Session lifecycle state.<EnumValues values={["pending", "completed", "expired", "cancelled"]} /></> },
-  { name: "managed_account_id", type: "string | null", description: "Resulting UniPost account when the flow completes." },
+  { name: "status", type: "string", description: <>Session lifecycle state.<EnumValues values={["pending", "completed", "expired", "cancelled", "failed"]} /></> },
+  { name: "managed_account_id", type: "string | null", description: "Resulting UniPost account when the flow completes. Match this ID in GET /v1/accounts to verify external_account_id (native YouTube channel ID), profile_id, platform and external_user_id. HTTP 200 means the session was retrieved, not that authorization succeeded." },
   { name: "completed_social_account_id", type: "string | null", description: "Alias of managed_account_id for completed sessions." },
   { name: "external_user_id", type: "string", description: "Your user identifier associated with the flow." },
   { name: "expires_at", type: "string", description: "Expiration timestamp for the hosted session. Pending sessions expire after 30 minutes." },
@@ -147,9 +149,9 @@ export default function GetConnectSessionPage() {
         <h2 className="api-field-section-title">Polling behavior</h2>
         <p>
           Poll only until the session reaches a terminal state:{" "}
-          <code>completed</code>, <code>expired</code>, or <code>cancelled</code>.
+          <code>completed</code>, <code>failed</code>, <code>expired</code>, or <code>cancelled</code>.
           New sessions expire after 30 minutes. For production integrations,
-          prefer <Link href="/docs/api/webhooks">developer webhooks</Link>.
+          use <Link href="/docs/api/webhooks">developer webhooks</Link> for successful connections and poll this endpoint for failures. HTTP 200 does not imply connection success.
         </p>
       </section>
     </SingleEndpointReferencePage>

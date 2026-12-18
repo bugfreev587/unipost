@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/xiaoboyu/unipost-api/internal/railwaybackup"
 	"github.com/xiaoboyu/unipost-api/internal/testdbguard"
@@ -375,8 +376,8 @@ func TestMigrationGatePostgresFreshDisposablePreviewBypassesBackup(t *testing.T)
 	`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 137 {
-		t.Fatalf("fresh disposable Preview final version = %d, want 137", version)
+	if version != 138 {
+		t.Fatalf("fresh disposable Preview final version = %d, want 138", version)
 	}
 }
 
@@ -447,9 +448,9 @@ func TestMigrationGatePostgresApplies125AfterVerifiedBackupThenContinues127(t *t
 	`).Scan(&retryable, &ownerUserIDs); err != nil {
 		t.Fatal(err)
 	}
-	if version != 137 || retryable || ownerUserIDs != "canonical-user,canonical-user" {
+	if version != 138 || retryable || ownerUserIDs != "canonical-user,canonical-user" {
 		t.Fatalf(
-			"version=%d retryable=%v owner_user_ids=%v, want version=137 retryable=false canonical owner backfill",
+			"version=%d retryable=%v owner_user_ids=%v, want version=138 retryable=false canonical owner backfill",
 			version, retryable, ownerUserIDs,
 		)
 	}
@@ -478,8 +479,8 @@ func TestMigrationGatePostgresApplies125AfterVerifiedBackupThenContinues127(t *t
 	`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 137 {
-		t.Fatalf("zero-row pending irreversible migration final version = %d, want 137", version)
+	if version != 138 {
+		t.Fatalf("zero-row pending irreversible migration final version = %d, want 138", version)
 	}
 }
 
@@ -817,9 +818,9 @@ func TestMigrationGatePostgresExcludesHistoricalRunMigrationsUntilBackupVerified
 	`).Scan(&ownerUserIDs); err != nil {
 		t.Fatal(err)
 	}
-	if version != 137 || retentionReason != "active_post" || retryable || ownerUserIDs != "canonical-user,canonical-user" {
+	if version != 138 || retentionReason != "active_post" || retryable || ownerUserIDs != "canonical-user,canonical-user" {
 		t.Fatalf(
-			"after backup verification version=%d retention_reason=%q retryable=%v owner_user_ids=%v, want version=137 retention_reason=active_post retryable=false canonical owner backfill",
+			"after backup verification version=%d retention_reason=%q retryable=%v owner_user_ids=%v, want version=138 retention_reason=active_post retryable=false canonical owner backfill",
 			version,
 			retentionReason,
 			retryable,
@@ -922,8 +923,8 @@ func TestMigrationGatePostgresConcurrentPreDeploysCreateOneBackup(t *testing.T) 
 	`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 137 {
-		t.Fatalf("final migration version = %d, want 137", version)
+	if version != 138 {
+		t.Fatalf("final migration version = %d, want 138", version)
 	}
 }
 
@@ -981,17 +982,17 @@ func TestMigrationGatePostgresReplacementAfterLockedOrphanCreatesFreshBackup(t *
 	`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 137 {
-		t.Fatalf("replacement runner final migration version = %d, want 137", version)
+	if version != 138 {
+		t.Fatalf("replacement runner final migration version = %d, want 138", version)
 	}
 }
 
-func TestRequireCurrentSchemaRejects124AndAccepts137(t *testing.T) {
+func TestRequireCurrentSchemaRejects124AndAccepts138(t *testing.T) {
 	databaseURL, database := openMigrationGateIntegrationDatabase(t)
 	seedMigration124State(t, database)
 
 	err := RequireCurrentSchema(context.Background(), databaseURL)
-	if err == nil || !strings.Contains(err.Error(), "current version 124") || !strings.Contains(err.Error(), "required version 137") {
+	if err == nil || !strings.Contains(err.Error(), "current version 124") || !strings.Contains(err.Error(), "required version 138") {
 		t.Fatalf("schema guard error = %v", err)
 	}
 
@@ -1021,7 +1022,7 @@ func TestRequireCurrentSchemaRejectsNewerDatabaseAsUnsafeRollback(t *testing.T) 
 	}
 
 	err = RequireCurrentSchema(context.Background(), databaseURL)
-	if err == nil || !strings.Contains(err.Error(), "newer than binary required version 137") || !strings.Contains(err.Error(), "rollback is unsafe") {
+	if err == nil || !strings.Contains(err.Error(), "newer than binary required version 138") || !strings.Contains(err.Error(), "rollback is unsafe") {
 		t.Fatalf("schema-ahead guard error = %v", err)
 	}
 }
@@ -1151,5 +1152,110 @@ func TestMigration133UpgradeAndGuardedDown(t *testing.T) {
 	}
 	if foreignKeyCount != 1 {
 		t.Fatalf("request-detail cascading foreign keys after Down = %d, want 1", foreignKeyCount)
+	}
+}
+
+func TestConnectSessionFailurePostgres(t *testing.T) {
+	databaseURL, database := openMigrationGateIntegrationDatabase(t)
+	if err := RunMigrations(databaseURL); err != nil {
+		t.Fatal(err)
+	}
+	_, err := database.Exec(`INSERT INTO users(id,email) VALUES ('connect-test-user','connect-test@example.invalid');
+ INSERT INTO workspaces(id,user_id,name) VALUES ('connect-test-ws','connect-test-user','Connect Test');
+ INSERT INTO profiles(id,workspace_id,name) VALUES ('connect-test-profile','connect-test-ws','Default');
+ INSERT INTO social_accounts(id,profile_id,platform,access_token,external_account_id) VALUES ('connect-test-account','connect-test-profile','youtube','test-only','UCtest');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	q := New(conn)
+	create := func(id string, expired bool) ConnectSession {
+		expiry := time.Now().Add(time.Hour)
+		if expired {
+			expiry = time.Now().Add(-time.Hour)
+		}
+		session, err := q.CreateConnectSession(ctx, CreateConnectSessionParams{ProfileID: "connect-test-profile", Platform: "youtube", ExternalUserID: "pilot", OauthState: id, ExpiresAt: pgtype.Timestamptz{Time: expiry, Valid: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	claimSession := create("claim-race", false)
+	var winners int
+	var claimMu sync.Mutex
+	var claims sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		claims.Add(1)
+		go func() {
+			defer claims.Done()
+			result, err := database.Exec(claimConnectSessionCallback, claimSession.ID)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			claimMu.Lock()
+			winners += int(n)
+			claimMu.Unlock()
+		}()
+	}
+	claims.Wait()
+	if winners != 1 {
+		t.Fatalf("callback claim winners=%d, want 1", winners)
+	}
+	session := create("failure", false)
+	rows, err := q.RecordConnectSessionFailure(ctx, RecordConnectSessionFailureParams{ID: session.ID, ErrorCode: "account_ownership_conflict", Terminal: true})
+	if err != nil || rows != 1 {
+		t.Fatalf("record failure rows=%d err=%v", rows, err)
+	}
+	got, err := q.GetConnectSessionByIDOnly(ctx, session.ID)
+	if err != nil || got.Status != "failed" || got.ErrorCode.String != "account_ownership_conflict" || !got.FailedAt.Valid || got.CompletedSocialAccountID.Valid {
+		t.Fatalf("failed session=%+v err=%v", got, err)
+	}
+	rows, err = q.RecordConnectSessionFailure(ctx, RecordConnectSessionFailureParams{ID: session.ID, ErrorCode: "replay", Terminal: true})
+	if err != nil || rows != 0 {
+		t.Fatalf("failed replay rows=%d err=%v", rows, err)
+	}
+	for _, state := range []string{"completed", "cancelled", "expired"} {
+		s := create(state, false)
+		if _, err := database.Exec("UPDATE connect_sessions SET status=$1 WHERE id=$2", state, s.ID); err != nil {
+			t.Fatal(err)
+		}
+		rows, err = q.RecordConnectSessionFailure(ctx, RecordConnectSessionFailureParams{ID: s.ID, ErrorCode: "replay", Terminal: true})
+		if err != nil || rows != 0 {
+			t.Fatalf("%s overwritten rows=%d err=%v", state, rows, err)
+		}
+	}
+	expired := create("expired_pending", true)
+	rows, err = q.RecordConnectSessionFailure(ctx, RecordConnectSessionFailureParams{ID: expired.ID, ErrorCode: "late", Terminal: true})
+	if err != nil || rows != 0 {
+		t.Fatalf("past expiry overwritten rows=%d err=%v", rows, err)
+	}
+	retry := create("retry", false)
+	if rows, err := q.ClaimConnectSessionCallback(ctx, retry.ID); err != nil || rows != 1 {
+		t.Fatalf("first retry claim=%d err=%v", rows, err)
+	}
+	if _, err := q.RecordConnectSessionFailure(ctx, RecordConnectSessionFailureParams{ID: retry.ID, ErrorCode: "facebook_page_permission_required", Terminal: false}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = q.GetConnectSessionByIDOnly(ctx, retry.ID)
+	if err != nil || got.Status != "pending" || !got.ErrorCode.Valid || !got.FailedAt.Valid {
+		t.Fatalf("retryable=%+v err=%v", got, err)
+	}
+	if rows, err := q.ClaimConnectSessionCallback(ctx, retry.ID); err != nil || rows != 1 {
+		t.Fatalf("released retry claim=%d err=%v", rows, err)
+	}
+	got, err = q.MarkConnectSessionCompleted(ctx, MarkConnectSessionCompletedParams{ID: retry.ID, CompletedSocialAccountID: pgtype.Text{String: "connect-test-account", Valid: true}})
+	if err != nil || got.Status != "completed" || got.ErrorCode.Valid || got.FailedAt.Valid {
+		t.Fatalf("completion=%+v err=%v", got, err)
 	}
 }

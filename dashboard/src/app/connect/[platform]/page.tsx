@@ -24,7 +24,7 @@ import { getConnectErrorPresentation } from "@/lib/connect-errors";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "https://api.unipost.dev";
 
-type SessionStatus = "pending" | "completed" | "expired" | "cancelled";
+type SessionStatus = "pending" | "completed" | "expired" | "cancelled" | "failed";
 
 type PublicConnectSession = {
   platform:
@@ -39,6 +39,7 @@ type PublicConnectSession = {
     | "pinterest";
   profile_name: string;
   status: SessionStatus;
+  error_code?: string;
   return_url?: string;
   expires_at: string;
   // Sprint 4 PR4: optional white-label branding. Any of the three
@@ -134,6 +135,10 @@ export default async function ConnectPage({ params, searchParams }: PageProps) {
         body="This Connect link is for a different platform. Please contact the developer who sent it."
       />
     );
+  }
+  if (session.status === "failed") {
+    const presentation = getConnectErrorPresentation(session.error_code, platform);
+    return <ErrorPage title={presentation.title} body={presentation.body} />;
   }
   if (session.status === "expired") {
     return <ErrorPage title="Link expired" body="This Connect link has expired (30-minute window)." />;

@@ -107,6 +107,8 @@ type connectSessionResponse struct {
 	ReturnURL                string     `json:"return_url,omitempty"`
 	AllowQuickstartCreds     bool       `json:"allow_quickstart_creds"`
 	Status                   string     `json:"status"`
+	ErrorCode                string     `json:"error_code,omitempty"`
+	FailedAt                 *time.Time `json:"failed_at,omitempty"`
 	URL                      string     `json:"url,omitempty"`
 	ExpiresAt                time.Time  `json:"expires_at"`
 	CreatedAt                time.Time  `json:"created_at"`
@@ -125,6 +127,13 @@ func toConnectSessionResponse(s db.ConnectSession, hostedURL string) connectSess
 		URL:                  hostedURL,
 		ExpiresAt:            s.ExpiresAt.Time,
 		CreatedAt:            s.CreatedAt.Time,
+	}
+	if s.ErrorCode.Valid {
+		resp.ErrorCode = s.ErrorCode.String
+	}
+	if s.FailedAt.Valid {
+		t := s.FailedAt.Time
+		resp.FailedAt = &t
 	}
 	if s.ExternalUserEmail.Valid {
 		resp.ExternalUserEmail = s.ExternalUserEmail.String
@@ -155,6 +164,7 @@ type publicConnectSessionResponse struct {
 	Platform    string                 `json:"platform"`
 	ProfileName string                 `json:"profile_name"`
 	Status      string                 `json:"status"`
+	ErrorCode   string                 `json:"error_code,omitempty"`
 	ReturnURL   string                 `json:"return_url,omitempty"`
 	ExpiresAt   time.Time              `json:"expires_at"`
 	Branding    *publicBrandingPayload `json:"branding,omitempty"`
@@ -488,6 +498,7 @@ func (h *ConnectSessionHandler) PublicGet(w http.ResponseWriter, r *http.Request
 		Platform:    session.Platform,
 		ProfileName: profile.Name,
 		Status:      session.Status,
+		ErrorCode:   session.ErrorCode.String,
 		ExpiresAt:   session.ExpiresAt.Time,
 	}
 	if session.ReturnUrl.Valid {
