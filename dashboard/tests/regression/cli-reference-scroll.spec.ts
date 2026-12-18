@@ -34,8 +34,16 @@ async function firstVisibleLineNumber(row: Locator) {
 
 async function scrollResponse(page: Page, row: Locator) {
   const editor = row.locator(".monaco-editor").first();
+  // Visible elements may still be below the viewport after opening details.
+  // Keep wheel coordinates inside the editor rather than scrolling the page.
+  await editor.scrollIntoViewIfNeeded();
+  await expect(editor).toBeInViewport({ ratio: 0.99 });
   const box = await editor.boundingBox();
   expect(box).not.toBeNull();
+  const viewport = page.viewportSize();
+  expect(viewport).not.toBeNull();
+  expect(box!.y + box!.height / 2).toBeGreaterThan(0);
+  expect(box!.y + box!.height / 2).toBeLessThan(viewport!.height);
 
   await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
   await page.mouse.wheel(0, 700);
