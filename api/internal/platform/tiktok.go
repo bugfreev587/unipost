@@ -253,8 +253,8 @@ var TikTokPrivacyValues = []string{
 // so we always send the required toggle fields with permissive defaults.
 //
 // mediaKind is "video" or "photo"; photo posts put the full caption in
-// description and omit title because TikTok caps photo titles at 90 UTF-16
-// code units. Video posts additionally emit disable_duet / disable_stitch
+// description by default; explicit photo title/description options override
+// those fields independently. Video posts additionally emit disable_duet / disable_stitch
 // (TikTok rejects those fields on photo posts). disable_* fields default to
 // false which keeps existing API callers unchanged, but the dashboard sends
 // them all true by default to satisfy the Content Posting API audit (toggles
@@ -273,9 +273,24 @@ func buildTikTokPostInfo(text, privacyLevel string, opts map[string]any, mediaKi
 		info["disable_duet"] = optBool(opts, "disable_duet")
 		info["disable_stitch"] = optBool(opts, "disable_stitch")
 	} else {
-		info["description"] = text
+		title, description := tiktokPhotoText(text, opts)
+		if title != "" {
+			info["title"] = title
+		}
+		info["description"] = description
 	}
 	return info
+}
+
+// tiktokPhotoText is shared with preflight validation so we validate exactly
+// what is sent. Empty description preserves the existing caption fallback.
+func tiktokPhotoText(caption string, opts map[string]any) (title, description string) {
+	title = optString(opts, "title")
+	description = optString(opts, "description")
+	if description == "" {
+		description = caption
+	}
+	return title, description
 }
 
 func wrapTikTokInitError(prefix string, status int, body []byte, privacyLevel string) error {
@@ -321,7 +336,7 @@ func tiktokInvalidParamsMessage(prefix string, status int, providerMessage strin
 		"UniPost sends TikTok's required interaction toggles automatically.",
 	}
 	if strings.Contains(prefix, "photo init") {
-		parts = append(parts, "For photo posts, keep photo captions/titles to 90 characters or fewer.")
+		parts = append(parts, "For photo posts, keep titles to 90 UTF-16 code units and descriptions to 4,000 UTF-16 code units.")
 	}
 	if privacyLevel != "SELF_ONLY" {
 		parts = append(parts, "If this TikTok app is still in sandbox/unaudited mode, use SELF_ONLY privacy until app review is complete.")
