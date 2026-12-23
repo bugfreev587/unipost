@@ -104,6 +104,35 @@ func TestBuildTikTokPostInfoVideoKeepsCaptionAsTitle(t *testing.T) {
 	}
 }
 
+func TestBuildTikTokPhotoTextOptions(t *testing.T) {
+	description := "Full description\n\n" + strings.Repeat("x", 100) + " #Ennigerloh"
+	for _, tc := range []struct {
+		name, kind         string
+		opts               map[string]any
+		title, description string
+	}{
+		{"legacy photo", "photo", nil, "", "legacy caption"},
+		{"title and description", "photo", map[string]any{"title": "Photo title", "description": description}, "Photo title", description},
+		{"title only", "photo", map[string]any{"title": "Photo title"}, "Photo title", "legacy caption"},
+		{"description only", "photo", map[string]any{"description": description}, "", description},
+		{"empty description fallback", "photo", map[string]any{"description": ""}, "", "legacy caption"},
+		{"video unchanged", "video", map[string]any{"title": "ignored", "description": description}, "legacy caption", "legacy caption"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := buildTikTokPostInfo("legacy caption", "SELF_ONLY", tc.opts, tc.kind)
+			title, _ := info["title"].(string)
+			if title != tc.title || info["description"] != tc.description {
+				t.Fatalf("post_info = %#v, want title %q description %q", info, tc.title, tc.description)
+			}
+			if tc.title == "" {
+				if _, ok := info["title"]; ok {
+					t.Fatal("empty photo title must be omitted")
+				}
+			}
+		})
+	}
+}
+
 func TestShouldRetryTikTokWithSelfOnly(t *testing.T) {
 	body := []byte(`{"error":{"code":"invalid_params","message":"Invalid authorization header. Please check the format."}}`)
 
@@ -131,7 +160,7 @@ func TestWrapTikTokInitErrorIncludesSandboxGuidance(t *testing.T) {
 		"provider_error=invalid_params",
 		"sandbox/unaudited mode",
 		"SELF_ONLY",
-		"90 characters or fewer",
+		"90 UTF-16 code units",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("error = %q, want to contain %q", got, want)
@@ -154,7 +183,7 @@ func TestWrapTikTokInitErrorIncludesPhotoTitleGuidance(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected wrapped error")
 	}
-	if got := err.Error(); !strings.Contains(got, "photo captions/titles") || !strings.Contains(got, "90 characters or fewer") {
+	if got := err.Error(); !strings.Contains(got, "descriptions to 4,000 UTF-16 code units") || !strings.Contains(got, "90 UTF-16 code units") {
 		t.Fatalf("error = %q, want photo title limit guidance", got)
 	}
 }
@@ -171,13 +200,18 @@ func TestTikTokPhotoInitRetriesInvalidParamsWithSelfOnly(t *testing.T) {
 		"tiktok-token",
 		"caption",
 		[]MediaItem{{URL: "https://source.example/photo.jpg", Kind: MediaKindImage}},
-		map[string]any{"privacy_level": "PUBLIC_TO_EVERYONE"},
+		map[string]any{"privacy_level": "PUBLIC_TO_EVERYONE", "title": "Photo title", "description": "Full description\n\n" + strings.Repeat("x", 100) + " #Ennigerloh"},
 	)
 	if err != nil {
 		t.Fatalf("postPhoto: %v", err)
 	}
 	if result == nil || result.ExternalID != "publish_123" {
 		t.Fatalf("result = %#v, want publish_123", result)
+	}
+	for _, info := range transport.postInfos {
+		if info["title"] != "Photo title" || info["description"] != "Full description\n\n"+strings.Repeat("x", 100)+" #Ennigerloh" {
+			t.Fatalf("outbound photo text was changed: %#v", info)
+		}
 	}
 	want := []string{"PUBLIC_TO_EVERYONE", "SELF_ONLY"}
 	if len(transport.privacyLevels) != len(want) {
@@ -266,6 +300,7 @@ func (fakeTikTokMediaProxy) UploadFromURL(_ context.Context, rawURL string) (str
 
 type tiktokPhotoInitRetryTransport struct {
 	privacyLevels []string
+	postInfos     []map[string]any
 }
 
 type tiktokChunkedUploadTransport struct {
@@ -296,12 +331,14 @@ func (t *tiktokPhotoInitRetryTransport) RoundTrip(req *http.Request) (*http.Resp
 	case strings.Contains(req.URL.Path, "/content/init/"):
 		body, _ := io.ReadAll(req.Body)
 		var payload struct {
-			PostInfo struct {
-				PrivacyLevel string `json:"privacy_level"`
-			} `json:"post_info"`
+			PostInfo map[string]any `json:"post_info"`
 		}
-		_ = json.Unmarshal(body, &payload)
-		t.privacyLevels = append(t.privacyLevels, payload.PostInfo.PrivacyLevel)
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return nil, err
+		}
+		t.postInfos = append(t.postInfos, payload.PostInfo)
+		privacy, _ := payload.PostInfo["privacy_level"].(string)
+		t.privacyLevels = append(t.privacyLevels, privacy)
 
 		if len(t.privacyLevels) == 1 {
 			return tiktokHTTPResponse(http.StatusBadRequest, `{"error":{"code":"invalid_params","message":"Invalid authorization header. Please check the format."}}`, req), nil

@@ -875,44 +875,63 @@ func TestValidate_AudioMediaIDCannotPublishDirectly(t *testing.T) {
 	hasNoError(t, res, CodeUnsupportedFormat)
 }
 
-func TestValidate_TikTokPhotoTitleLengthIsActionable(t *testing.T) {
-	res := ValidatePlatformPosts(ValidateOptions{
-		Capabilities: stubCapabilities(),
-		Accounts:     stubAccounts(),
-		Media: map[string]ValidateMedia{
-			"med_jpeg": {
-				Status:      "uploaded",
-				ContentType: "image/jpeg",
-				SizeBytes:   512_000,
-			},
-		},
-		Posts: []PlatformPostInput{
-			{AccountID: "acc_tiktok", Caption: strings.Repeat("x", 91), MediaIDs: []string{"med_jpeg"}},
-		},
-		Now: time.Date(2026, 4, 7, 12, 0, 0, 0, time.UTC),
-	})
+func TestValidate_TikTokPhotoText(t *testing.T) {
+	for _, tc := range []struct {
+		name, caption string
+		options       map[string]any
+		field         string
+		actual, limit int
+	}{
+		{name: "legacy short", caption: "hello"},
+		{name: "caption no longer title", caption: strings.Repeat("x", 91)},
+		{name: "full caption boundary", caption: strings.Repeat("x", 4000)},
+		{name: "caption over limit", caption: strings.Repeat("x", 4001), field: "caption", actual: 4001, limit: 4000},
+		{name: "separate description", caption: "short title", options: map[string]any{"title": "Photo title", "description": strings.Repeat("x", 4000)}},
+		{name: "override bypasses unused caption limit", caption: strings.Repeat("x", 4001), options: map[string]any{"description": "short"}},
+		{name: "title boundary emoji", caption: "body", options: map[string]any{"title": strings.Repeat("😀", 45)}},
+		{name: "title over emoji", caption: "body", options: map[string]any{"title": strings.Repeat("😀", 46)}, field: "platform_options.title", actual: 92, limit: 90},
+		{name: "title whitespace counts", caption: "body", options: map[string]any{"title": strings.Repeat(" ", 91)}, field: "platform_options.title", actual: 91, limit: 90},
+		{name: "description emoji boundary", caption: "body", options: map[string]any{"description": strings.Repeat("😀", 2000)}},
+		{name: "description emoji over", caption: "body", options: map[string]any{"description": strings.Repeat("😀", 2001)}, field: "platform_options.description", actual: 4002, limit: 4000},
+		{name: "empty description fallback", caption: strings.Repeat("x", 4001), options: map[string]any{"description": ""}, field: "caption", actual: 4001, limit: 4000},
+		{name: "line breaks hashtags", caption: "short", options: map[string]any{"description": "First line\n\nSecond line #Ennigerloh"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := ValidatePlatformPosts(ValidateOptions{Capabilities: stubCapabilities(), Accounts: stubAccounts(), Media: map[string]ValidateMedia{"photo": {Status: "uploaded", ContentType: "image/jpeg", SizeBytes: 512000}}, Posts: []PlatformPostInput{{AccountID: "acc_tiktok", Caption: tc.caption, MediaIDs: []string{"photo"}, PlatformOptions: tc.options}}})
+			if tc.field == "" {
+				if len(res.Errors) > 0 {
+					t.Fatalf("unexpected errors: %#v", res.Errors)
+				}
+				return
+			}
+			for _, issue := range res.Errors {
+				if issue.Field == tc.field && issue.Code == CodeExceedsMaxLength && issue.Actual == tc.actual && issue.Limit == tc.limit && issue.Hint != "" {
+					return
+				}
+			}
+			t.Fatalf("want %s length %d/%d, got %#v", tc.field, tc.actual, tc.limit, res.Errors)
+		})
+	}
+}
 
-	if len(res.Errors) == 0 {
-		t.Fatalf("expected TikTok title length error, got valid result")
-	}
-	var got Issue
-	for _, issue := range res.Errors {
-		if issue.Code == CodeExceedsMaxLength && issue.Platform == "tiktok" && issue.Field == "caption" {
-			got = issue
-			break
-		}
-	}
-	if got.Code == "" {
-		t.Fatalf("expected TikTok caption/title max length issue, got %#v", res.Errors)
-	}
-	if got.Actual != 91 || got.Limit != tiktokPhotoTitleMaxLength {
-		t.Fatalf("actual/limit = %#v/%#v, want 91/%d", got.Actual, got.Limit, tiktokPhotoTitleMaxLength)
-	}
-	if got.Hint == "" || got.NextAction != "shorten_caption" {
-		t.Fatalf("hint/next_action = %q/%q, want actionable shorten_caption", got.Hint, got.NextAction)
-	}
-	if !strings.Contains(got.Message, "90 characters") {
-		t.Fatalf("message = %q, want explicit 90 character limit", got.Message)
+func TestValidate_TikTokPhotoURLAndVideoTextCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name, url, caption string
+		options            map[string]any
+		valid              bool
+	}{
+		{"photo URL full description", "https://example.com/photo.jpg", strings.Repeat("x", 4000), nil, true},
+		{"unknown URL treated as photo", "https://example.com/asset", strings.Repeat("x", 4000), nil, true},
+		{"video caption boundary", "https://example.com/video.mp4", strings.Repeat("x", 2200), nil, true},
+		{"video caption still limited", "https://example.com/video.mp4", strings.Repeat("x", 2201), map[string]any{"description": "short"}, false},
+		{"video ignores photo options", "https://example.com/video.mp4", "video", map[string]any{"title": strings.Repeat("x", 91), "description": strings.Repeat("x", 4001)}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := ValidatePlatformPosts(ValidateOptions{Capabilities: stubCapabilities(), Accounts: stubAccounts(), Posts: []PlatformPostInput{{AccountID: "acc_tiktok", Caption: tc.caption, MediaURLs: []string{tc.url}, PlatformOptions: tc.options}}})
+			if res.Valid != tc.valid {
+				t.Fatalf("valid = %v, want %v: %#v", res.Valid, tc.valid, res.Errors)
+			}
+		})
 	}
 }
 
