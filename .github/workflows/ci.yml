@@ -270,6 +270,7 @@ jobs:
     env:
       NEXT_TELEMETRY_DISABLED: "1"
       DASHBOARD_BASE_URL: http://localhost:3000
+      DASHBOARD_LANDING_BASE_URL: http://landing.localhost:3000
       DASHBOARD_WEB_SERVER: "1"
       NEXT_PUBLIC_API_URL: http://localhost:8080
       NEXT_PUBLIC_APP_URL: http://localhost:3000
