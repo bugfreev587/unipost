@@ -6,10 +6,11 @@ import { expect, test } from "@playwright/test";
 // "/marketing" redirects back to it, so the landing page must be reached
 // via an absolute URL on the landing host. The dedicated local regression
 // gate uses the RFC localhost names dev-app.localhost and dev.localhost on one
-// server, while the ordinary single-host CI build still skips this assertion.
+// server. CI supplies a distinct landing.localhost URL on the same server so
+// the landing assertion runs there too, without requiring Node DNS overrides.
 // Pricing is public on every host, so it stays baseURL-relative.
 const appBaseURL = process.env.DASHBOARD_BASE_URL || "https://app.unipost.dev";
-const landingBaseURL = appBaseURL
+const landingBaseURL = process.env.DASHBOARD_LANDING_BASE_URL || appBaseURL
   .replace("://staging-app.", "://staging.")
   .replace("://dev-app.", "://dev.")
   .replace("://app.", "://");
