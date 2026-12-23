@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import Script from "next/script";
 import { Geist, Geist_Mono, Inter } from "next/font/google";
-import { DM_Sans, Fira_Code } from "next/font/google";
+import { DM_Sans } from "next/font/google";
+import localFont from "next/font/local";
 import { ClerkProvider } from "@clerk/nextjs";
 import { ThemeProvider } from "@/components/theme-provider";
 import { SiteFooterGate } from "@/components/marketing/site-footer";
@@ -13,10 +14,11 @@ const dmSans = DM_Sans({
   subsets: ["latin"],
 });
 
-const firaCode = Fira_Code({
+const firaCode = localFont({
+  src: "./fonts/FiraCode.woff2",
   variable: "--font-fira-code",
-  subsets: ["latin"],
-  weight: ["400", "500"],
+  weight: "400 500",
+  display: "swap",
 });
 
 const geistSans = Geist({

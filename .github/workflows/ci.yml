@@ -309,6 +309,9 @@ jobs:
       - name: Run YouTube UI compliance contracts
         run: npm run test:youtube-compliance
 
+      - name: Validate bundled code font
+        run: npm run test:fonts
+
       - name: Build dashboard
         # Next 16 Turbopack intermittently fails to resolve next/font/google's
         # internal virtual module on clean GitHub runners. Keep CI deterministic
