@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 // PlatformPostInput is the per-account half of a publish request.
@@ -290,6 +291,7 @@ const MaxPlatformPosts = 20
 const defaultMaxScheduleAhead = 90 * 24 * time.Hour
 
 const tiktokPhotoTitleMaxLength = 90
+const tiktokPhotoDescriptionMaxLength = 4000
 
 // minScheduleAhead is the minimum lead time for a scheduled post.
 // Anything closer than this is treated as "publish now" and will
@@ -769,6 +771,22 @@ func validateOnePost(i int, post PlatformPostInput, opts ValidateOptions, res *V
 		// so the LLM can fix everything in one go.
 	}
 
+	// Resolve media first: TikTok photo and video text have different limits.
+	// Count media from both MediaURLs and MediaIDs.
+	mediaItems := MediaFromURLs(post.MediaURLs)
+	// Also count media from media_ids (R2 uploads)
+	if opts.Media != nil {
+		for _, mid := range post.MediaIDs {
+			if m, ok := opts.Media[mid]; ok && (m.Status == "uploaded" || m.Status == "attached") {
+				mediaItems = append(mediaItems, MediaFromContentType(m.ContentType))
+			}
+		}
+	}
+	imageCount := len(FilterByKind(mediaItems, MediaKindImage, MediaKindGIF, MediaKindUnknown))
+	videoCount := len(FilterByKind(mediaItems, MediaKindVideo))
+
+	isTikTokPhoto := plat == "tiktok" && imageCount > 0 && videoCount == 0
+
 	// Step 2: caption length / required-ness.
 	captionLen := len([]rune(post.Caption))
 	if cap.Text.Required && captionLen == 0 {
@@ -795,7 +813,7 @@ func validateOnePost(i int, post PlatformPostInput, opts ValidateOptions, res *V
 			Severity:          SeverityError,
 		})
 	}
-	if cap.Text.MaxLength > 0 && captionLen > cap.Text.MaxLength {
+	if !isTikTokPhoto && cap.Text.MaxLength > 0 && captionLen > cap.Text.MaxLength {
 		res.Errors = append(res.Errors, Issue{
 			PlatformPostIndex: i,
 			AccountID:         post.AccountID,
@@ -992,18 +1010,6 @@ func validateOnePost(i int, post PlatformPostInput, opts ValidateOptions, res *V
 	}
 
 	// Step 3: media count + mixing rules.
-	// Count media from both MediaURLs and MediaIDs.
-	mediaItems := MediaFromURLs(post.MediaURLs)
-	// Also count media from media_ids (R2 uploads)
-	if opts.Media != nil {
-		for _, mid := range post.MediaIDs {
-			if m, ok := opts.Media[mid]; ok && (m.Status == "uploaded" || m.Status == "attached") {
-				mediaItems = append(mediaItems, MediaFromContentType(m.ContentType))
-			}
-		}
-	}
-	imageCount := len(FilterByKind(mediaItems, MediaKindImage, MediaKindGIF, MediaKindUnknown))
-	videoCount := len(FilterByKind(mediaItems, MediaKindVideo))
 
 	if cap.Media.RequiresMedia && len(mediaItems) == 0 && len(post.MediaIDs) == 0 {
 		res.Errors = append(res.Errors, Issue{
@@ -1066,22 +1072,35 @@ func validateOnePost(i int, post PlatformPostInput, opts ValidateOptions, res *V
 		})
 	}
 
-	if plat == "tiktok" && imageCount > 0 && videoCount == 0 {
-		titleLen := len([]rune(strings.TrimSpace(post.Caption)))
-		if titleLen > tiktokPhotoTitleMaxLength {
-			res.Errors = append(res.Errors, Issue{
-				PlatformPostIndex: i,
-				AccountID:         post.AccountID,
-				Platform:          plat,
-				Field:             "caption",
-				Code:              CodeExceedsMaxLength,
-				Message:           "TikTok photo title must be 90 characters or fewer. UniPost uses the caption as the TikTok photo title for photo posts.",
-				Hint:              "Shorten this TikTok photo caption/title to 90 characters or fewer before publishing.",
-				NextAction:        "shorten_caption",
-				Actual:            titleLen,
-				Limit:             tiktokPhotoTitleMaxLength,
-				Severity:          SeverityError,
-			})
+	if isTikTokPhoto {
+		title, description := tiktokPhotoText(post.Caption, post.PlatformOptions)
+		descriptionField := "caption"
+		if optString(post.PlatformOptions, "description") != "" {
+			descriptionField = "platform_options.description"
+		}
+		for _, field := range []struct {
+			name, text string
+			limit      int
+		}{
+			{"platform_options.title", title, tiktokPhotoTitleMaxLength},
+			{descriptionField, description, tiktokPhotoDescriptionMaxLength},
+		} {
+			length := len(utf16.Encode([]rune(field.text)))
+			if length > field.limit {
+				res.Errors = append(res.Errors, Issue{
+					PlatformPostIndex: i,
+					AccountID:         post.AccountID,
+					Platform:          plat,
+					Field:             field.name,
+					Code:              CodeExceedsMaxLength,
+					Message:           fmt.Sprintf("TikTok photo %s exceeds %d UTF-16 code units", field.name, field.limit),
+					Hint:              fmt.Sprintf("Shorten %s to %d UTF-16 code units or fewer before publishing.", field.name, field.limit),
+					NextAction:        "shorten_caption",
+					Actual:            length,
+					Limit:             field.limit,
+					Severity:          SeverityError,
+				})
+			}
 		}
 	}
 
